@@ -103,10 +103,7 @@ namespace FingerLab
             settings.auto = false;   // 게임을 켤 때는 항상 꺼진 상태로 시작
             Clock.Calibrate();
             LoadPins();
-            if (Native.IsMac)
-                modEntry.Logger.Log(Mac.Trusted()
-                    ? "맥: 손쉬운 사용 권한 있음 — 키 입력 가능"
-                    : "맥: 손쉬운 사용 권한 없음 — 키 입력이 무시됩니다. 게임을 run_umm.sh로 띄웠는지, 손쉬운 사용에 게임이 켜져 있는지 확인하세요.");
+            if (Native.IsMac) modEntry.Logger.Log("맥: SkyHook 키 이벤트로 입력합니다 (게임 설정에서 비동기 입력이 켜져 있어야 함). 점검: " + Mac.SelfCheck());
             modEntry.OnToggle = OnToggle;
             modEntry.OnUpdate = OnUpdate;
             modEntry.OnGUI = OnGUI;
@@ -133,6 +130,8 @@ namespace FingerLab
             }
             return true;
         }
+
+        private static Schedule sumSch;
 
         private static void OnSkyKey(SkyHookEvent ev)
         {
@@ -167,6 +166,12 @@ namespace FingerLab
                         BuildSchedule(c, lm, pitch);
                 }
                 else if (Engine.schedule != null) Engine.Stop();
+
+                if (sumSch != null && (Engine.schedule != sumSch || sumSch.idx >= sumSch.ev.Length))
+                {
+                    mod.Logger.Log($"타법 끝: 보낸 누름 {Engine.sent}개, 늦어서 버린 누름 {Engine.dropped}개, 진행 {sumSch.idx}/{sumSch.ev.Length}");
+                    sumSch = null;
+                }
 
             }
             catch (Exception ex)
@@ -254,7 +259,10 @@ namespace FingerLab
             catch { }
             sch.level = lm;
             sch.floorCount = floors.Count;
-            Engine.sent = 0;
+            Engine.sent = 0; Engine.dropped = 0;
+            if (Native.IsMac && !AsyncInputManager.isActive) mod.Logger.Log("경고: 비동기 입력이 꺼져 있어 맥에서는 매크로 키가 게임에 들어가지 않습니다");
+            mod.Logger.Log($"타법 시작: 타격 {sch.notes}개");
+            sumSch = sch;
             Engine.schedule = sch;
             status = sch.summary;
         }

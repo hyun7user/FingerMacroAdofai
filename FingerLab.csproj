@@ -6,6 +6,7 @@
     <RootNamespace>FingerLab</RootNamespace>
     <DebugType>none</DebugType>
     <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GameDir Condition="'$(GameDir)' == '' And '$(OS)' == 'Windows_NT'">D:\SteamLibrary\steamapps\common\A Dance of Fire and Ice</GameDir>
     <GameDir Condition="'$(GameDir)' == '' And '$(OS)' != 'Windows_NT'">$(HOME)/Library/Application Support/Steam/steamapps/common/A Dance of Fire and Ice</GameDir>
     <Managed Condition="'$(OS)' == 'Windows_NT'">$(GameDir)\A Dance of Fire and Ice_Data\Managed</Managed>

@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace FingerLab
 {
-    /// <summary>실제 키보드 입력과 키 이름 표. 윈도우는 SendInput, 맥은 CGEventPost로 보낸다.
+    /// <summary>실제 키보드 입력과 키 이름 표. 윈도우는 SendInput, 맥은 SkyHook 키 이벤트를 직접 발생시킨다.
     /// 키는 어디서나 윈도우 가상 키 코드(VK)로 다루고, 맥에서는 보낼 때만 맥 키 코드로 바꾼다.</summary>
     internal static class Native
     {
@@ -90,114 +90,82 @@ namespace FingerLab
         }
     }
 
-    /// <summary>맥용 키 입력. 윈도우 VK를 맥 키 코드로 바꿔 HID 단계에 CGEvent로 넣는다.
-    /// 게임(을 띄운 앱)에 손쉬운 사용 권한이 있어야 입력이 실제로 들어간다.</summary>
-    internal static class Mac
+    /// <summary>맥용 키 입력. OS 가상 키(CGEventPost)는 같은 프로세스의 SkyHook 이벤트 탭에 잡히지 않아서,
+    /// 게임 입력 훅인 SkyHook의 키 이벤트(SkyHookManager.KeyUpdated)를 진짜 키와 같은 형식으로 직접 발생시킨다.
+    /// 게임 판정(비동기 입력)과 키뷰어가 모두 이 이벤트를 받는다. 비동기 입력이 꺼져 있으면 게임이 받지 않는다.</summary>
+    internal static unsafe class Mac
     {
-        private const string AppServices = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices";
-        private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+        // SkyHook.SkyHookEvent와 같은 배치(long, uint, EventType, KeyLabel, ushort)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RawEvent { public long TimeSec; public uint TimeSubsecNano; public int Type; public ushort Label; public ushort Key; }
 
-        [DllImport(AppServices)] private static extern IntPtr CGEventCreateKeyboardEvent(IntPtr source, ushort keycode, bool keyDown);
-        [DllImport(AppServices)] private static extern void CGEventSetType(IntPtr ev, uint type);
-        [DllImport(AppServices)] private static extern void CGEventSetFlags(IntPtr ev, ulong flags);
-        [DllImport(AppServices)] private static extern void CGEventPost(uint tap, IntPtr ev);
-        [DllImport(AppServices)] private static extern bool AXIsProcessTrusted();
-        [DllImport(CoreFoundation)] private static extern void CFRelease(IntPtr cf);
+        private static readonly long EpochTicks = new DateTime(1970, 1, 1).Ticks;
 
-        private const uint kCGHIDEventTap = 0;
-        private const uint kCGEventFlagsChanged = 12;
+        // 윈도우 VK → (SkyHook 키 이름, HID 키 번호)
+        private static readonly Dictionary<ushort, KeyValuePair<SkyHook.KeyLabel, ushort>> Keys = BuildKeys();
 
-        // 수식 키: 맥 키 코드, 눌린 동안 켜지는 플래그(장치 무관 비트 | 좌우 구분 비트)
-        private static readonly Dictionary<ushort, KeyValuePair<ushort, ulong>> Modifiers = new Dictionary<ushort, KeyValuePair<ushort, ulong>>
+        private static void Add(Dictionary<ushort, KeyValuePair<SkyHook.KeyLabel, ushort>> d, ushort vk, string label, ushort mac)
         {
-            {0xA0, new KeyValuePair<ushort, ulong>(0x38, 0x20000 | 0x02)},   // LShift
-            {0xA1, new KeyValuePair<ushort, ulong>(0x3C, 0x20000 | 0x04)},   // RShift
-            {0xA2, new KeyValuePair<ushort, ulong>(0x3B, 0x40000 | 0x01)},   // LCtrl
-            {0xA3, new KeyValuePair<ushort, ulong>(0x3E, 0x40000 | 0x2000)}, // RCtrl
-            {0xA4, new KeyValuePair<ushort, ulong>(0x3A, 0x80000 | 0x20)},   // LAlt → 왼쪽 Option
-            {0xA5, new KeyValuePair<ushort, ulong>(0x3D, 0x80000 | 0x40)},   // RAlt → 오른쪽 Option
-        };
+            d[vk] = new KeyValuePair<SkyHook.KeyLabel, ushort>((SkyHook.KeyLabel)Enum.Parse(typeof(SkyHook.KeyLabel), label), mac);
+        }
 
-        private static readonly Dictionary<ushort, ushort> Keys = BuildKeys();
-        private static readonly object gate = new object();
-        private static ulong heldFlags;
-        private static bool warned;
-
-        private static Dictionary<ushort, ushort> BuildKeys()
+        // 키 코드는 USB HID 키보드 사용 번호(Usage Page 0x07). 이 게임의 맥 SkyHook은 키보드 장치를 직접 읽어 이 번호를 준다
+        // (지퍼 리소스팩의 맥 키 매핑·게임 키 제한도 같은 번호를 씀).
+        private static Dictionary<ushort, KeyValuePair<SkyHook.KeyLabel, ushort>> BuildKeys()
         {
-            var d = new Dictionary<ushort, ushort>();
-            // A~Z
-            ushort[] letters = { 0x00, 0x0B, 0x08, 0x02, 0x0E, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2E,
-                                 0x2D, 0x1F, 0x23, 0x0C, 0x0F, 0x01, 0x11, 0x20, 0x09, 0x0D, 0x07, 0x10, 0x06 };
-            for (int i = 0; i < 26; i++) d[(ushort)('A' + i)] = letters[i];
-            // 0~9 (윗줄)
-            ushort[] digits = { 0x1D, 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19 };
-            for (int i = 0; i < 10; i++) d[(ushort)('0' + i)] = digits[i];
-            // 숫자패드 0~9
-            ushort[] pad = { 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C };
-            for (int i = 0; i < 10; i++) d[(ushort)(0x60 + i)] = pad[i];
-            d[0x6A] = 0x43; d[0x6B] = 0x45; d[0x6D] = 0x4E; d[0x6E] = 0x41; d[0x6F] = 0x4B;   // Num* Num+ Num- Num. Num/
-            // F1~F20
-            ushort[] fk = { 0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F,
-                            0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A };
-            for (int i = 0; i < fk.Length; i++) d[(ushort)(0x70 + i)] = fk[i];
-            d[0x09] = 0x30; d[0x0D] = 0x24; d[0x14] = 0x39; d[0x20] = 0x31; d[0x08] = 0x33;   // Tab Enter Caps Space Back
-            d[0x21] = 0x74; d[0x22] = 0x79; d[0x23] = 0x77; d[0x24] = 0x73;                   // PgUp PgDn End Home
-            d[0x25] = 0x7B; d[0x26] = 0x7E; d[0x27] = 0x7C; d[0x28] = 0x7D;                   // ← ↑ → ↓
-            d[0x2D] = 0x72; d[0x2E] = 0x75;                                                     // Ins(Help) Del
-            d[0xBA] = 0x29; d[0xBB] = 0x18; d[0xBC] = 0x2B; d[0xBD] = 0x1B; d[0xBE] = 0x2F;   // ; = , - .
-            d[0xBF] = 0x2C; d[0xC0] = 0x32; d[0xDB] = 0x21; d[0xDC] = 0x2A; d[0xDD] = 0x1E; d[0xDE] = 0x27; // / ` [ \ ] '
+            var d = new Dictionary<ushort, KeyValuePair<SkyHook.KeyLabel, ushort>>();
+            for (int i = 0; i < 26; i++) Add(d, (ushort)('A' + i), ((char)('A' + i)).ToString(), (ushort)(0x04 + i));
+            for (int i = 1; i <= 9; i++) Add(d, (ushort)('0' + i), "Alpha" + i, (ushort)(0x1E + i - 1));
+            Add(d, '0', "Alpha0", 0x27);
+            for (int i = 1; i <= 9; i++) Add(d, (ushort)(0x60 + i), "Keypad" + i, (ushort)(0x59 + i - 1));
+            Add(d, 0x60, "Keypad0", 0x62);
+            Add(d, 0x6F, "KeypadSlash", 0x54); Add(d, 0x6A, "KeypadAsterisk", 0x55); Add(d, 0x6D, "KeypadMinus", 0x56);
+            Add(d, 0x6B, "KeypadPlus", 0x57); Add(d, 0x6E, "KeypadDot", 0x63);
+            for (int i = 0; i < 12; i++) Add(d, (ushort)(0x70 + i), "F" + (i + 1), (ushort)(0x3A + i));
+            for (int i = 12; i < 24; i++) Add(d, (ushort)(0x70 + i), "F" + (i + 1), (ushort)(0x68 + i - 12));
+            Add(d, 0x0D, "Enter", 0x28); Add(d, 0x08, "Backspace", 0x2A); Add(d, 0x09, "Tab", 0x2B); Add(d, 0x20, "Space", 0x2C);
+            Add(d, 0x14, "CapsLock", 0x39);
+            Add(d, 0x2D, "Insert", 0x49); Add(d, 0x24, "Home", 0x4A); Add(d, 0x21, "PageUp", 0x4B);
+            Add(d, 0x2E, "Delete", 0x4C); Add(d, 0x23, "End", 0x4D); Add(d, 0x22, "PageDown", 0x4E);
+            Add(d, 0x27, "ArrowRight", 0x4F); Add(d, 0x25, "ArrowLeft", 0x50); Add(d, 0x28, "ArrowDown", 0x51); Add(d, 0x26, "ArrowUp", 0x52);
+            Add(d, 0xA2, "LControl", 0xE0); Add(d, 0xA0, "LShift", 0xE1); Add(d, 0xA4, "LAlt", 0xE2);
+            Add(d, 0xA3, "RControl", 0xE4); Add(d, 0xA1, "RShift", 0xE5); Add(d, 0xA5, "RAlt", 0xE6);
+            Add(d, 0xBD, "Minus", 0x2D); Add(d, 0xBB, "Equal", 0x2E); Add(d, 0xDB, "LeftBrace", 0x2F); Add(d, 0xDD, "RightBrace", 0x30);
+            Add(d, 0xDC, "BackSlash", 0x31); Add(d, 0xBA, "Semicolon", 0x33); Add(d, 0xDE, "Apostrophe", 0x34); Add(d, 0xC0, "Grave", 0x35);
+            Add(d, 0xBC, "Comma", 0x36); Add(d, 0xBE, "Dot", 0x37); Add(d, 0xBF, "Slash", 0x38);
             return d;
         }
 
-        /// <summary>이 프로세스가(정확히는 macOS가 책임자로 보는 앱이) 손쉬운 사용 권한을 가졌는지.</summary>
-        public static bool Trusted()
+        /// <summary>맥에서 보낼 수 있는 키인지.</summary>
+        public static bool Supports(ushort vk) => Keys.ContainsKey(vk);
+
+        /// <summary>이벤트를 만들기만 해서 값이 제대로 읽히는지 적는다(발생시키지 않음).</summary>
+        public static string SelfCheck()
         {
-            try { return AXIsProcessTrusted(); } catch { return false; }
+            var ev = Make(0x22, false, out _);   // PgDn
+            return $"{ev.Label}({ev.Key}) {ev.Type}, 시각차 {(ev.GetTimeInTicks() - Clock.Now) / 10000.0:0.0}ms";
         }
 
-        /// <summary>맥에서 보낼 수 있는 키인지.</summary>
-        public static bool Supports(ushort vk) => Keys.ContainsKey(vk) || Modifiers.ContainsKey(vk);
+        private static SkyHook.SkyHookEvent Make(ushort vk, bool up, out bool ok)
+        {
+            ok = Keys.TryGetValue(vk, out var k);
+            long ticks = Clock.Now - EpochTicks;
+            var raw = new RawEvent
+            {
+                TimeSec = ticks / 10000000,
+                TimeSubsecNano = (uint)(ticks % 10000000 * 100),
+                Type = up ? 1 : 0,
+                Label = (ushort)k.Key,
+                Key = k.Value,
+            };
+            return *(SkyHook.SkyHookEvent*)&raw;
+        }
 
         public static void Send(ushort vk, bool up)
         {
-            if (!warned)
-            {
-                warned = true;
-                try
-                {
-                    if (!AXIsProcessTrusted())
-                        UnityEngine.Debug.LogWarning("[FingerMacro] 손쉬운 사용 권한이 없어 키 입력이 무시됩니다. 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 게임(또는 게임을 띄운 앱)을 켜 주세요.");
-                }
-                catch { }
-            }
-
-            lock (gate)
-            {
-                IntPtr ev;
-                if (Modifiers.TryGetValue(vk, out var mod))
-                {
-                    if (up) heldFlags &= ~mod.Value; else heldFlags |= mod.Value;
-                    // 같은 쪽 계열(예: 양쪽 Shift)이 하나라도 눌려 있으면 장치 무관 비트를 살려 둔다
-                    ulong flags = heldFlags & 0xFFFF;
-                    if ((heldFlags & (0x02 | 0x04)) != 0) flags |= 0x20000;
-                    if ((heldFlags & (0x01 | 0x2000)) != 0) flags |= 0x40000;
-                    if ((heldFlags & (0x20 | 0x40)) != 0) flags |= 0x80000;
-                    heldFlags = flags;
-                    ev = CGEventCreateKeyboardEvent(IntPtr.Zero, mod.Key, !up);
-                    if (ev == IntPtr.Zero) return;
-                    CGEventSetType(ev, kCGEventFlagsChanged);
-                }
-                else
-                {
-                    if (!Keys.TryGetValue(vk, out var code)) return;
-                    ev = CGEventCreateKeyboardEvent(IntPtr.Zero, code, !up);
-                    if (ev == IntPtr.Zero) return;
-                }
-                CGEventSetFlags(ev, heldFlags);
-                CGEventPost(kCGHIDEventTap, ev);
-                CFRelease(ev);
-            }
+            var ev = Make(vk, up, out bool ok);
+            if (!ok) return;
+            SkyHook.SkyHookManager.KeyUpdated.Invoke(ev);
         }
     }
 
