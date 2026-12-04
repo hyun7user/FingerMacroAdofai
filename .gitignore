@@ -2,3 +2,4 @@ bin/
 obj/
 *.user
 .vs/
+mac/disclaim_launch
