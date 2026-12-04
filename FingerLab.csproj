@@ -6,8 +6,13 @@
     <RootNamespace>FingerLab</RootNamespace>
     <DebugType>none</DebugType>
     <Nullable>disable</Nullable>
-    <GameDir>D:\SteamLibrary\steamapps\common\A Dance of Fire and Ice</GameDir>
-    <Managed>$(GameDir)\A Dance of Fire and Ice_Data\Managed</Managed>
+    <GameDir Condition="'$(GameDir)' == '' And '$(OS)' == 'Windows_NT'">D:\SteamLibrary\steamapps\common\A Dance of Fire and Ice</GameDir>
+    <GameDir Condition="'$(GameDir)' == '' And '$(OS)' != 'Windows_NT'">$(HOME)/Library/Application Support/Steam/steamapps/common/A Dance of Fire and Ice</GameDir>
+    <Managed Condition="'$(OS)' == 'Windows_NT'">$(GameDir)\A Dance of Fire and Ice_Data\Managed</Managed>
+    <Managed Condition="'$(OS)' != 'Windows_NT'">$(GameDir)/ADanceOfFireAndIce.app/Contents/Resources/Data/Managed</Managed>
+    <!-- UMM 위치: 윈도우 설치기는 Managed/UnityModManager, 맥(Thunderstore UMM + doorstop)은 게임 폴더/UMM/Core -->
+    <UmmDll Condition="'$(OS)' == 'Windows_NT'">$(Managed)\UnityModManager\UnityModManager.dll</UmmDll>
+    <UmmDll Condition="'$(OS)' != 'Windows_NT'">$(GameDir)/UMM/Core/UnityModManager.dll</UmmDll>
     <NoWarn>MSB3277;CS1701;CS1702</NoWarn>
   </PropertyGroup>
   <ItemGroup>
@@ -21,7 +26,7 @@
     <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(Managed)\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.AudioModule"><HintPath>$(Managed)\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(Managed)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityModManager"><HintPath>$(Managed)\UnityModManager\UnityModManager.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityModManager"><HintPath>$(UmmDll)</HintPath><Private>false</Private></Reference>
     <Reference Include="RDTools"><HintPath>$(Managed)/RDTools.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="netstandard"><HintPath>$(Managed)\netstandard.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
