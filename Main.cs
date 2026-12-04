@@ -103,6 +103,10 @@ namespace FingerLab
             settings.auto = false;   // 게임을 켤 때는 항상 꺼진 상태로 시작
             Clock.Calibrate();
             LoadPins();
+            if (Native.IsMac)
+                modEntry.Logger.Log(Mac.Trusted()
+                    ? "맥: 손쉬운 사용 권한 있음 — 키 입력 가능"
+                    : "맥: 손쉬운 사용 권한 없음 — 키 입력이 무시됩니다. 게임을 run_umm.sh로 띄웠는지, 손쉬운 사용에 게임이 켜져 있는지 확인하세요.");
             modEntry.OnToggle = OnToggle;
             modEntry.OnUpdate = OnUpdate;
             modEntry.OnGUI = OnGUI;

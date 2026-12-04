@@ -150,6 +150,12 @@ namespace FingerLab
             return d;
         }
 
+        /// <summary>이 프로세스가(정확히는 macOS가 책임자로 보는 앱이) 손쉬운 사용 권한을 가졌는지.</summary>
+        public static bool Trusted()
+        {
+            try { return AXIsProcessTrusted(); } catch { return false; }
+        }
+
         /// <summary>맥에서 보낼 수 있는 키인지.</summary>
         public static bool Supports(ushort vk) => Keys.ContainsKey(vk) || Modifiers.ContainsKey(vk);
 
