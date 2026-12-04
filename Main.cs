@@ -1,0 +1,590 @@
+using System;
+
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Threading;
+using SkyHook;
+using UnityEngine;
+using UnityModManagerNet;
+
+namespace FingerLab
+{
+    public class Settings : UnityModManager.ModSettings
+    {
+        public bool auto = false;
+        // 키 순서. 전부 "누르는 순서대로" 적는다.
+        public string rightFingers = "Num9,Num/,=,PgDn";            // 새끼→검지 (1~4키는 뒤에서부터 필요한 만큼)
+        public string rightAdd = "Up,Down";                      // 5·6키(12키)일 때 검지 다음에 치는 키
+        public string rightSeq7 = "Num9,Num6,Num/,Num.,=,PgDn,Down";     // 7키(14키): 아랫줄은 3개만
+        public string rightSeq8 = "Num9,Num6,Num/,Num.,=,Up,PgDn,Down"; // 7·8키(16키)일 때 순서: 윗줄·아랫줄 번갈아
+        public bool rightMain = true;        // 주손(정박 담당)이 오른손
+        public string leftFingers = "Tab,1,2,E";
+        public string leftThumbs = "C,Space";
+        public string left14 = "Tab,Caps,1,LCtrl,2,E,Space";
+        public string left16 = "Tab,Caps,1,LCtrl,2,C,E,Space";
+        public float baseMaxBpm = 900f;      // 양손 검지 교대(2키 기반)로 칠 수 있는 최대 BPM
+        public float oneKeyBpm = 400f;       // 이 체감 BPM 이하는 주손 검지 1키로만 친다 (0 = 끔)
+        public float burstBpm = 0f;          // 순간 손속 천장: 잠깐은 2키 한계보다 이만큼까지 빠르게 쳐도 된다 (0 = 끔)
+        public float fixedSlotBpm = 0f;      // 기준 손속을 직접 고정 (0 = 자동)
+        public int maxChord = 3;             // 한 손으로 치는 동타 최대 개수 (넘으면 양손으로 나눔)
+        public int maxSubRun = 2;            // 부손만 연속으로 칠 수 있는 횟수 (넘으면 주손으로 복귀, -1 = 끔)
+        public float minRepeatMs = 95f;     // 같은 키 재입력 최소 간격 (채터 차단 90ms보다 크게)
+        public float jitterMs = 3f;
+        public float driftMs = 4f;
+        public float maxErrMs = 12f;
+        public float holdMs = 65f;
+        public float offsetMs = 0f;
+        public bool overlay = true;
+        public float ovX = -1f, ovY = -1f;   // 타법 표 위치(화면 픽셀, -1 = 왼쪽 위 기본 자리)
+        public float ovSize = 100f;          // 타법 표 크기(%)
+        public bool rollRelease = true;
+        public float repGuardMs = 2f;        // 보호 지연(ms): 같은 키 재입력 간격이 한계에 딱 붙은 타격은 이만큼까지 늦춰 눌러 간격을 그만큼 벌린다 (0 = 끔)
+        public int triMode = 0;              // 셋잇단 연타: 0 = 자동(치던 손속을 유지하는 쪽), 1 = 셋잇단 3키(박에 맞으면 항상 셋잇단으로), 2 = 셋잇단 4키(항상 2타·4타씩)
+        public int handMode = 1;             // 손 배정 방식: 0 = 기존(규칙), 1 = 새 방식(벌점 최소화)
+        [System.Xml.Serialization.XmlIgnore] public string handPins = "";        // 손 지정 목록: "8591R 8695L" (타일 번호 + R/L)
+
+        public override void Save(UnityModManager.ModEntry modEntry) => Save(this, modEntry);
+    }
+
+    public static class Main
+    {
+        public static Settings settings;
+        private static UnityModManager.ModEntry mod;
+        private static bool enabled;
+
+        // 동기화
+        private static long ownOffset; private static bool ownInit;
+        private static long domainShift;              // SkyHook 시각 - 우리 시계 (15분 단위 반올림)
+        private static string status = "";
+        private static float lastErrLog;
+
+        private static bool hooked;
+
+        // 손 지정 목록은 맵마다 따로 둔다(타일 수로 맵을 구분). Mods/FingerMacro/pins.txt 에 "타일수<탭>목록" 한 줄씩.
+        private static readonly Dictionary<int, string> pinMap = new Dictionary<int, string>();
+        private static int curFloors;
+        private static string PinPath => Path.Combine(mod.Path, "pins.txt");
+        // 셋잇단 구간 지정도 맵마다 따로 둔다. Mods/FingerMacro/tri.txt, 같은 형식("타일수<탭>목록").
+        private static readonly Dictionary<int, string> triMap = new Dictionary<int, string>();
+        private static string TriPath => Path.Combine(mod.Path, "tri.txt");
+        private static void LoadMapFile(string path, Dictionary<int, string> map)
+        {
+            map.Clear();
+            try
+            {
+                if (!File.Exists(path)) return;
+                foreach (var ln in File.ReadAllLines(path))
+                {
+                    int p = ln.IndexOf('	'); int n;
+                    if (p > 0 && int.TryParse(ln.Substring(0, p), out n)) map[n] = ln.Substring(p + 1).Trim();
+                }
+            }
+            catch { }
+        }
+        private static void SaveMapFile(string path, Dictionary<int, string> map)
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                foreach (var kv in map) if (!string.IsNullOrWhiteSpace(kv.Value)) sb.Append(kv.Key).Append('	').AppendLine(kv.Value.Trim());
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+        private static void LoadPins() { LoadMapFile(PinPath, pinMap); LoadMapFile(TriPath, triMap); }
+        private static void SavePins() { SaveMapFile(PinPath, pinMap); SaveMapFile(TriPath, triMap); }
+
+        public static bool Load(UnityModManager.ModEntry modEntry)
+        {
+            mod = modEntry;
+            settings = UnityModManager.ModSettings.Load<Settings>(modEntry);
+            settings.auto = false;   // 게임을 켤 때는 항상 꺼진 상태로 시작
+            Clock.Calibrate();
+            LoadPins();
+            modEntry.OnToggle = OnToggle;
+            modEntry.OnUpdate = OnUpdate;
+            modEntry.OnGUI = OnGUI;
+            modEntry.OnSaveGUI = e => { settings.Save(e); SavePins(); };
+            modEntry.OnFixedGUI = OnFixedGUI;
+            return true;
+        }
+
+        private static bool OnToggle(UnityModManager.ModEntry e, bool value)
+        {
+            enabled = value;
+            if (value)
+            {
+                Engine.Start();
+                if (!hooked)
+                {
+                    try { SkyHookManager.KeyUpdated.AddListener(OnSkyKey); hooked = true; }
+                    catch (Exception ex) { mod.Logger.Log("SkyHook 연결 실패: " + ex.Message); }
+                }
+            }
+            else
+            {
+                Engine.Shutdown();
+            }
+            return true;
+        }
+
+        private static void OnSkyKey(SkyHookEvent ev)
+        {
+            long t = ev.GetTimeInTicks();
+            const long Q = 15L * 60 * 10000000;
+            long d = t - Clock.Now;
+            domainShift = (long)Math.Round((double)d / Q) * Q;
+        }
+
+        // ---------- 매 프레임 ----------
+        private static void OnUpdate(UnityModManager.ModEntry e, float dt)
+        {
+            if (!enabled) return;
+            try
+            {
+                if (Input.GetKeyDown(KeyCode.F9)) { settings.auto = !settings.auto; if (!settings.auto) Engine.Stop(); }
+
+                var c = scrController.instance;
+                bool inLevel = c != null && c.gameworld && !c.paused;
+                States st = inLevel ? c.state : States.None;
+                bool playing = inLevel && (st == States.PlayerControl || st == States.Countdown);
+
+                if (playing && settings.auto)
+                {
+                    var cd = scrConductor.instance;
+                    var lm = scrLevelMaker.instance;
+                    double pitch = cd.song.pitch;
+                    if (pitch <= 0) pitch = 1;
+                    UpdateSync(cd, pitch);
+                    var sch = Engine.schedule;
+                    if (sch == null || sch.level != (object)lm || sch.floorCount != lm.listFloors.Count || Math.Abs(sch.pitch - pitch) > 1e-6)
+                        BuildSchedule(c, lm, pitch);
+                }
+                else if (Engine.schedule != null) Engine.Stop();
+
+            }
+            catch (Exception ex)
+            {
+                if (Time.unscaledTime - lastErrLog > 5f)
+                {
+                    lastErrLog = Time.unscaledTime;
+                    mod.Logger.Log("오류: " + ex);
+                }
+                Engine.Stop();
+            }
+        }
+
+        private static void UpdateSync(scrConductor cd, double pitch)
+        {
+            long off;
+            if (AsyncInputManager.isActive && AsyncInputManager.offsetTickUpdated)
+            {
+                off = AsyncInputManager.offsetTick - domainShift;
+                ownInit = false;
+            }
+            else
+            {
+                long s = Clock.Now - (long)(cd.dspTime * 1e7);
+                if (!ownInit || Math.Abs(s - ownOffset) > 500000) { ownOffset = s; ownInit = true; }
+                else ownOffset += (s - ownOffset) / 50;
+                off = ownOffset;
+            }
+            double zeroSec = cd.dspTimeSong + cd.addoffset / pitch + scrConductor.calibration_i;
+            long zero = (long)(zeroSec * 1e7) + off + (long)(settings.offsetMs * 10000);
+            Interlocked.Exchange(ref Engine.zeroTick, zero);
+        }
+
+        private static void BuildSchedule(scrController c, scrLevelMaker lm, double pitch)
+        {
+            Engine.Stop();
+            Clock.Calibrate();
+            var floors = lm.listFloors;
+            double baseBpm = scrConductor.instance.bpm;
+            int start = c.currFloor != null ? c.currFloor.seqID : 0;
+            var notes = new List<Note>();
+            Note last = null;
+            for (int i = Math.Max(1, start + 1); i < floors.Count; i++)
+            {
+                var f = floors[i]; var prev = floors[i - 1];
+                if (prev.midSpin)                      // 미드스핀 다음 타일은 자동으로 넘어감
+                {
+                    // 그 자동 타일에 홀드가 걸려 있으면, 방금 누른 타격(같은 순간)을 그대로 누르고 있어야 한다: 그 타격을 홀드로 바꾼다.
+                    if (f.holdLength > -1 && last != null && !last.hold && Math.Abs(f.entryTime / pitch - last.t) < 0.005) last.hold = true;
+                    continue;
+                }
+                if (f.auto) continue;                  // 자동 타일
+                double t = f.entryTime / pitch;
+                bool isHold = f.holdLength > -1;
+                if (prev.holdLength > -1 && last != null && last.hold && double.IsNaN(last.release))
+                {
+                    if (!isHold) { last.release = t; continue; }   // 홀드는 떼는 순간이 다음 타격
+                    last.release = t + 0.02;                       // 홀드→홀드: 새로 누른 뒤에 뗌
+                }
+                last = new Note { t = t, hold = isHold, tile = i, beat = 60.0 / (baseBpm * prev.speed) / pitch };
+                notes.Add(last);
+            }
+            foreach (var n in notes) if (n.hold && double.IsNaN(n.release)) n.hold = false;
+
+            curFloors = floors.Count;
+            string pinTxt; settings.handPins = pinMap.TryGetValue(curFloors, out pinTxt) ? pinTxt : "";
+            var plan = new StringBuilder();
+            Planner.OptTriBeat = settings.triMode != 2; Planner.OptTriBeatKeep = settings.triMode == 0; Planner.OptTriAccent = settings.triMode == 0;
+            { string triTxt; Planner.TriRanges = triMap.TryGetValue(curFloors, out triTxt) ? triTxt : ""; }
+            Planner.RepGuard = Math.Max(0, settings.repGuardMs) / 1000.0;
+            var sch = Planner.Build(notes, settings, pitch, plan);
+            try
+            {
+                File.WriteAllText(Path.Combine(mod.Path, "last_plan.txt"), plan.ToString(), new UTF8Encoding(false));
+                var nb = new StringBuilder();
+                // 오프라인에서 똑같이 다시 돌려 볼 수 있게 반올림 없이 적는다 (홀드 여부·떼는 시각 포함).
+                nb.AppendLine("tile,time_ms,beat_ms,hold,release_ms");
+                foreach (var n in notes)
+                    nb.Append(n.tile).Append(',').Append((n.t * 1000).ToString("R", CultureInfo.InvariantCulture))
+                      .Append(',').Append((n.beat * 1000).ToString("R", CultureInfo.InvariantCulture))
+                      .Append(',').Append(n.hold ? '1' : '0')
+                      .Append(',').AppendLine(n.hold && !double.IsNaN(n.release) ? (n.release * 1000).ToString("R", CultureInfo.InvariantCulture) : "");
+                File.WriteAllText(Path.Combine(mod.Path, "last_notes.csv"), nb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+            sch.level = lm;
+            sch.floorCount = floors.Count;
+            Engine.sent = 0;
+            Engine.schedule = sch;
+            status = sch.summary;
+        }
+
+
+        // ---------- 화면 ----------
+        // 왼쪽 위의 타법 표: 박마다 왼손·오른손이 치는 키 수를 두 칸에 적은 줄이 위에서 내려와 흰 줄(지금 치는 자리)에 닿는다.
+        // 줄 간격은 시간이 아니라 박 순서다(빠른 구간에서도 겹치지 않게). 다음 박까지 0.6초 넘게 남으면 멈춰 있다가 마지막 0.6초에 한 줄 내려온다.
+        private static GUIStyle ovNum, ovHead, ovHeadC, ovHeadR;
+        private static float ovScale;
+        private static Schedule ovSch;
+        private static int ovCur;
+        private const int OvUp = 6, OvPast = 2;      // 흰 줄 위에 보이는 다가오는 줄 수 / 지나간 줄 수
+        private static int ovDrag;                   // 마우스로 잡은 상태: 0 = 없음, 1 = 옮기는 중, 2 = 크기 바꾸는 중(오른쪽 아래 모서리)
+        private static Vector2 ovGrab; private static float ovGrabSize, ovGrabH;
+
+        // 칸에 적는 숫자 글자는 미리 만들어 둔다(매 프레임 새로 만들면 쓰레기 메모리가 쌓여 정리할 때 키 보내는 스레드까지 멈춘다).
+        private static readonly string[] OvTxt = MakeOvTxt();
+        private static string[] MakeOvTxt() { var a = new string[256]; a[0] = "·"; for (int q = 1; q < 256; q++) a[q] = q.ToString(); return a; }
+
+        private static void OvBox(Rect r, Color c) { GUI.color = c; GUI.DrawTexture(r, Texture2D.whiteTexture); }
+
+        private static void OnFixedGUI(UnityModManager.ModEntry e)
+        {
+            if (!enabled || !settings.overlay) return;
+            if (!settings.auto) return;
+            var ev = Event.current;
+            float k0 = Mathf.Max(1f, Screen.height / 1080f);
+            float size = Mathf.Clamp(settings.ovSize <= 0 ? 100f : settings.ovSize, 40f, 300f);   // 설정 값은 건드리지 않는다(입력창에 적는 중인 숫자가 바뀌지 않게)
+            float k = k0 * size / 100f;
+            float cw = 68 * k, rh = 30 * k, gap = 6 * k, pad = 8 * k, head = 20 * k, sub = 17 * k;
+            float w = pad * 2 + cw * 2 + gap, rowsH = (OvUp + 1 + OvPast) * rh, top = pad * 0.5f + head;
+            float ph = top + rowsH + pad * 0.5f;
+            float px = Mathf.Clamp(settings.ovX < 0 ? 10 * k0 : settings.ovX, 0, Mathf.Max(0, Screen.width - w));
+            float py = Mathf.Clamp(settings.ovY < 0 ? 10 * k0 : settings.ovY, 0, Mathf.Max(0, Screen.height - ph));
+            var panel = new Rect(px, py, w, ph);
+            float gs = 16 * k;
+            // 마우스: 표를 잡고 끌면 옮기고, 오른쪽 아래 모서리를 끌면 크기가 바뀐다. 놓으면 저장.
+            if (ev.type == UnityEngine.EventType.MouseDown && ev.button == 0 && panel.Contains(ev.mousePosition))
+            {
+                bool grip = ev.mousePosition.x >= panel.xMax - gs && ev.mousePosition.y >= panel.yMax - gs;
+                ovDrag = grip ? 2 : 1; ovGrab = ev.mousePosition - new Vector2(px, py); ovGrabSize = size; ovGrabH = ph;
+                ev.Use(); return;
+            }
+            if (ovDrag != 0 && ev.type == UnityEngine.EventType.MouseDrag)
+            {
+                if (ovDrag == 1) { settings.ovX = Mathf.Clamp(ev.mousePosition.x - ovGrab.x, 0, Mathf.Max(0, Screen.width - w)); settings.ovY = Mathf.Clamp(ev.mousePosition.y - ovGrab.y, 0, Mathf.Max(0, Screen.height - ph)); }
+                else { settings.ovX = px; settings.ovY = py; settings.ovSize = Mathf.Clamp(ovGrabSize * (ev.mousePosition.y - py + (ovGrabH - ovGrab.y)) / Mathf.Max(1f, ovGrabH), 40f, 300f); }
+                ev.Use(); return;
+            }
+            if (ovDrag != 0 && ev.rawType == UnityEngine.EventType.MouseUp) { ovDrag = 0; try { settings.Save(mod); } catch { } }
+            if (ev.type != UnityEngine.EventType.Repaint) return;
+            if (ovNum == null || ovScale != k)
+            {
+                ovScale = k;
+                ovNum = new GUIStyle(GUI.skin.label) { fontSize = Mathf.Max(8, (int)(21 * k)), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+                ovHead = new GUIStyle(GUI.skin.label) { fontSize = Mathf.Max(7, (int)(13 * k)), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft, wordWrap = false };
+                ovHeadC = new GUIStyle(ovHead) { alignment = TextAnchor.MiddleCenter };
+                ovHeadR = new GUIStyle(ovHead) { alignment = TextAnchor.MiddleRight };
+                ovNum.normal.textColor = ovHead.normal.textColor = ovHeadC.normal.textColor = ovHeadR.normal.textColor = Color.white;
+            }
+            var old = GUI.color;
+            OvBox(panel, new Color(0f, 0f, 0f, 0.55f));
+            GUI.BeginGroup(panel);
+            float hy = pad * 0.5f;   // 머리글은 왼손·오른손 한 줄만(표는 자동 연주가 켜져 있을 때만 보인다)
+            GUI.color = new Color(0.7f, 0.82f, 1f); GUI.Label(new Rect(pad, hy, cw, head), "왼손", ovHeadC);
+            GUI.color = new Color(1f, 0.82f, 0.65f); GUI.Label(new Rect(pad + cw + gap, hy, cw, head), "오른손", ovHeadC);
+            var sch = Engine.schedule;
+            if (sch != null && sch.rowT != null && sch.rowT.Length > 0)
+            {
+                var T = sch.rowT; int n = T.Length;
+                double now = (Clock.Now - Interlocked.Read(ref Engine.zeroTick)) / 1e7;
+                if (sch != ovSch) { ovSch = sch; ovCur = 0; }
+                int c = Math.Min(ovCur, n - 1);
+                while (c > 0 && T[c] > now) c--;
+                while (c + 1 < n && T[c + 1] <= now) c++;
+                ovCur = c;
+                // pos = 흰 줄에 놓인 줄 번호(소수 = 다음 줄로 넘어가는 중)
+                double pos;
+                if (now < T[0]) pos = Math.Max(-(double)OvUp, (now - T[0]) / 0.35);
+                else if (c + 1 < n) { double g = T[c + 1] - T[c], lead = Math.Min(g, 0.6); pos = c + Math.Max(0, Math.Min(1, 1 - (T[c + 1] - now) / Math.Max(1e-3, lead))); }
+                else pos = c + Math.Min(OvPast + 1.0, (now - T[c]) / 0.35);
+                GUI.BeginGroup(new Rect(0, top, w, rowsH));
+                float hitY = OvUp * rh;
+                int j0 = Math.Max(0, (int)Math.Floor(pos) - OvPast - 1), j1 = Math.Min(n - 1, (int)Math.Floor(pos) + OvUp + 1);
+                for (int j = j0; j <= j1; j++)
+                {
+                    float y = hitY - (float)(j - pos) * rh;
+                    float al = j < pos ? Mathf.Clamp01(1f - (float)(pos - j) / (OvPast + 0.5f)) * 0.55f : Mathf.Clamp01(1.15f - (float)(j - pos) / (OvUp + 1f) * 0.6f);
+                    if (al <= 0.01f) continue;
+                    for (int side = 0; side < 2; side++)
+                    {
+                        int cnt = side == 0 ? sch.rowL[j] : sch.rowR[j];
+                        var cell = new Rect(pad + side * (cw + gap), y + 1.5f * k, cw, rh - 3 * k);
+                        var col = side == 0 ? new Color(0.22f, 0.45f, 0.95f) : new Color(0.95f, 0.48f, 0.2f);
+                        col.a = (cnt > 0 ? 0.85f : 0.13f) * al;
+                        OvBox(cell, col);
+                        GUI.color = new Color(1f, 1f, 1f, (cnt > 0 ? 1f : 0.35f) * al);
+                        GUI.Label(cell, OvTxt[cnt], ovNum);
+                    }
+                }
+                // 지금 치는 자리
+                OvBox(new Rect(pad - 3 * k, hitY, w - pad * 2 + 6 * k, 2 * k), new Color(1f, 1f, 1f, 0.9f));
+                OvBox(new Rect(pad - 3 * k, hitY + rh - 2 * k, w - pad * 2 + 6 * k, 2 * k), new Color(1f, 1f, 1f, 0.9f));
+                GUI.EndGroup();
+            }
+            // 크기 조절 손잡이(오른쪽 아래 모서리)
+            for (int q = 0; q < 3; q++) OvBox(new Rect(w - (4 + q * 4) * k, ph - (4 + (2 - q) * 4) * k - k, (q + 1) * 4 * k - k, Mathf.Max(1f, 1.5f * k)), new Color(1f, 1f, 1f, ovDrag == 2 ? 0.9f : 0.4f));
+            GUI.EndGroup();
+            GUI.color = old;
+        }
+
+        private static string KeyRow(string label, string v)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, GUILayout.Width(260));
+            v = GUILayout.TextField(v, GUILayout.Width(420));
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            return v;
+        }
+
+        // ---------- 키 설정(버튼식) ----------
+        // 화면에는 키뷰어처럼 윗줄 8개·아랫줄 8개를 왼쪽부터 놓인 순서대로 보여 준다. 버튼을 누르고 키를 누르면 그 자리가 바뀐다.
+        // 누르는 순서 목록 8개(1~4키, 12키 추가, 14키, 16키 × 양손)는 이 16자리에서 만들어 낸다.
+        private static int capIdx = -1;          // 키 입력을 기다리는 자리 (0~7 윗줄, 8~15 아랫줄), -1 = 없음
+        private static bool showKeyText;
+        private static readonly string[] DefTop = { "Tab", "1", "2", "E", "PgDn", "=", "Num/", "Num9" };
+        private static readonly string[] DefBot = { "Caps", "LCtrl", "C", "Space", "Down", "Up", "Num.", "Num6" };
+        private static readonly KeyCode[] PollKeys = { KeyCode.LeftControl, KeyCode.RightControl, KeyCode.LeftShift, KeyCode.RightShift, KeyCode.LeftAlt, KeyCode.RightAlt, KeyCode.CapsLock, KeyCode.Tab };
+
+        private static string[] Tok(string text)
+        {
+            var r = new List<string>();
+            foreach (var raw in (text ?? "").Split(',')) { var s = raw.Trim(); if (s.Length > 0) r.Add(s); }
+            return r.ToArray();
+        }
+
+        /// <summary>저장된 16키 순서에서 화면 자리(윗줄·아랫줄, 왼쪽부터)를 읽는다. 8개가 아니면 그 손은 기본값.</summary>
+        private static void ReadLayout(string[] top, string[] bot)
+        {
+            Array.Copy(DefTop, top, 8); Array.Copy(DefBot, bot, 8);
+            var l = Tok(settings.left16); var r = Tok(settings.rightSeq8);
+            if (l.Length == 8) for (int k = 0; k < 4; k++) { top[k] = l[2 * k]; bot[k] = l[2 * k + 1]; }
+            if (r.Length == 8) for (int k = 0; k < 4; k++) { top[7 - k] = r[2 * k]; bot[7 - k] = r[2 * k + 1]; }
+        }
+
+        private static void WriteLayout(string[] t, string[] b)
+        {
+            settings.leftFingers = string.Join(",", t[0], t[1], t[2], t[3]);
+            settings.leftThumbs = string.Join(",", b[2], b[3]);
+            settings.left14 = string.Join(",", t[0], b[0], t[1], b[1], t[2], t[3], b[3]);
+            settings.left16 = string.Join(",", t[0], b[0], t[1], b[1], t[2], b[2], t[3], b[3]);
+            settings.rightFingers = string.Join(",", t[7], t[6], t[5], t[4]);
+            settings.rightAdd = string.Join(",", b[5], b[4]);
+            settings.rightSeq7 = string.Join(",", t[7], b[7], t[6], b[6], t[5], t[4], b[4]);
+            settings.rightSeq8 = string.Join(",", t[7], b[7], t[6], b[6], t[5], b[5], t[4], b[4]);
+        }
+
+        /// <summary>유니티 키 코드를 설정에 적는 키 이름으로 바꾼다. 모르는 키는 null.</summary>
+        private static string KeyToken(KeyCode k)
+        {
+            if (k >= KeyCode.A && k <= KeyCode.Z) return ((char)('A' + (k - KeyCode.A))).ToString();
+            if (k >= KeyCode.Alpha0 && k <= KeyCode.Alpha9) return ((char)('0' + (k - KeyCode.Alpha0))).ToString();
+            if (k >= KeyCode.Keypad0 && k <= KeyCode.Keypad9) return "Num" + (k - KeyCode.Keypad0);
+            if (k >= KeyCode.F1 && k <= KeyCode.F15) return "F" + (1 + (k - KeyCode.F1));
+            switch (k)
+            {
+                case KeyCode.KeypadDivide: return "Num/"; case KeyCode.KeypadMultiply: return "Num*"; case KeyCode.KeypadPlus: return "Num+";
+                case KeyCode.KeypadMinus: return "Num-"; case KeyCode.KeypadPeriod: return "Num.";
+                case KeyCode.Tab: return "Tab"; case KeyCode.Return: return "Enter"; case KeyCode.CapsLock: return "Caps"; case KeyCode.Space: return "Space"; case KeyCode.Backspace: return "Back";
+                case KeyCode.PageUp: return "PgUp"; case KeyCode.PageDown: return "PgDn"; case KeyCode.End: return "End"; case KeyCode.Home: return "Home";
+                case KeyCode.LeftArrow: return "Left"; case KeyCode.UpArrow: return "Up"; case KeyCode.RightArrow: return "Right"; case KeyCode.DownArrow: return "Down";
+                case KeyCode.Insert: return "Ins"; case KeyCode.Delete: return "Del";
+                case KeyCode.LeftShift: return "LShift"; case KeyCode.RightShift: return "RShift"; case KeyCode.LeftControl: return "LCtrl"; case KeyCode.RightControl: return "RCtrl";
+                case KeyCode.LeftAlt: return "LAlt"; case KeyCode.RightAlt: return "RAlt";
+                case KeyCode.Semicolon: return ";"; case KeyCode.Equals: return "="; case KeyCode.Minus: return "-"; case KeyCode.Period: return "."; case KeyCode.Slash: return "/";
+                case KeyCode.BackQuote: return "`"; case KeyCode.LeftBracket: return "["; case KeyCode.Backslash: return "\\"; case KeyCode.RightBracket: return "]"; case KeyCode.Quote: return "'";
+                case KeyCode.Comma: return "Comma";
+            }
+            return null;
+        }
+
+        private static void KeyButtons()
+        {
+            var top = new string[8]; var bot = new string[8];
+            ReadLayout(top, bot);
+
+            // 키 입력 받기: Esc 는 취소. Ctrl·Shift·Alt·Caps 처럼 화면 이벤트로 안 오는 키는 직접 읽는다.
+            if (capIdx >= 0)
+            {
+                KeyCode got = KeyCode.None;
+                var ev = Event.current;
+                if (ev.type == UnityEngine.EventType.KeyDown && ev.keyCode != KeyCode.None) { got = ev.keyCode; ev.Use(); }
+                else foreach (var pk in PollKeys) if (Input.GetKey(pk)) { got = pk; break; }
+                if (got == KeyCode.Escape) capIdx = -1;
+                else if (got != KeyCode.None)
+                {
+                    string tk = KeyToken(got);
+                    if (tk != null)
+                    {
+                        var cur = capIdx < 8 ? top : bot; int ci = capIdx % 8; string old = cur[ci];
+                        // 이미 다른 자리에 있는 키면 두 자리를 맞바꾼다(같은 키가 두 번 들어가지 않게).
+                        for (int k = 0; k < 8; k++)
+                        {
+                            if (string.Equals(top[k], tk, StringComparison.OrdinalIgnoreCase)) top[k] = old;
+                            if (string.Equals(bot[k], tk, StringComparison.OrdinalIgnoreCase)) bot[k] = old;
+                        }
+                        cur[ci] = tk;
+                        WriteLayout(top, bot);
+                        capIdx = -1;
+                    }
+                }
+            }
+
+            GUILayout.Label("키 변경 — 버튼을 누른 뒤 바꿀 키를 누릅니다. Esc = 취소");
+            for (int row = 0; row < 2; row++)
+            {
+                GUILayout.BeginHorizontal();
+                for (int k = 0; k < 8; k++)
+                {
+                    int idx = row * 8 + k;
+                    if (k == 4) GUILayout.Space(14);
+                    string name = row == 0 ? top[k] : bot[k];
+                    if (GUILayout.Button(capIdx == idx ? "<color=#ffd060>키 입력…</color>" : name, GUILayout.Width(78), GUILayout.Height(26)))
+                        capIdx = capIdx == idx ? -1 : idx;
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+            }
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("기본 배치로", GUILayout.Width(110))) { WriteLayout(DefTop, DefBot); capIdx = -1; }
+            GUILayout.Label("윗줄 = 손가락(바깥→안, 1~8키), 아랫줄 = 12·14·16키에서 더 쓰는 키");
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+        }
+
+        private static float Num(string label, float v, string hint)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, GUILayout.Width(230));
+            // 적는 중인 글자를 그대로 둔다. 매번 숫자로 바꿔 다시 쓰면 칸을 비울 수 없어 0 을 넣지 못하고, "-" 나 "0." 도 지워진다.
+            string buf; float bv;
+            if (!numBuf.TryGetValue(label, out buf) || (float.TryParse(buf, NumberStyles.Float, CultureInfo.InvariantCulture, out bv) && bv != v))
+                buf = v.ToString("0.##", CultureInfo.InvariantCulture);          // 처음이거나 값이 밖에서 바뀜
+            var s = GUILayout.TextField(buf, GUILayout.Width(70));
+            numBuf[label] = s;
+            GUILayout.Label(hint);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            if (s.Trim().Length == 0) return 0;                                   // 비우면 0
+            return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var r) ? r : v;
+        }
+        private static readonly Dictionary<string, string> numBuf = new Dictionary<string, string>();
+
+        private static readonly string[] TriModeNames = { "자동", "셋잇단 3키", "셋잇단 4키" };
+
+        private static void OnGUI(UnityModManager.ModEntry e)
+        {
+            bool a = GUILayout.Toggle(settings.auto, " 매크로 (F9)");
+            if (a != settings.auto) { settings.auto = a; if (!a) Engine.Stop(); }
+            settings.overlay = GUILayout.Toggle(settings.overlay, " 화면에 타법 표 (끌어서 이동, 오른쪽 아래 모서리로 크기 조절)");
+            GUILayout.BeginHorizontal();
+            settings.ovSize = Num("타법 표 크기(%)", settings.ovSize, "40 ~ 300");
+            if (GUILayout.Button("위치·크기 처음으로", GUILayout.Width(170))) { settings.ovX = settings.ovY = -1f; settings.ovSize = 100f; }
+            GUILayout.EndHorizontal();
+            settings.rollRelease = GUILayout.Toggle(settings.rollRelease, " 굴린 키는 같이 떼기 (아랫줄 키는 둘씩)");
+
+            GUILayout.Space(8);
+            settings.rightMain = GUILayout.Toggle(settings.rightMain, " 주손(정박) = 오른손");
+            KeyButtons();
+            showKeyText = GUILayout.Toggle(showKeyText, " 누르는 순서 직접 적기 (고급)");
+            if (showKeyText)
+            {
+                GUILayout.Label("누르는 순서대로 적습니다. 위 버튼으로 키를 바꾸면 이 칸들은 다시 채워집니다.");
+                settings.leftFingers = KeyRow("왼손 손가락 (새끼→검지)", settings.leftFingers);
+                settings.leftThumbs = KeyRow("왼손 12키 추가 (검지 다음, 5키는 맨 뒤 키만)", settings.leftThumbs);
+                settings.left14 = KeyRow("왼손 14키 순서 (7개)", settings.left14);
+                settings.left16 = KeyRow("왼손 16키 순서 (8개, 위아래 번갈아)", settings.left16);
+                settings.rightFingers = KeyRow("오른손 손가락 (새끼→검지)", settings.rightFingers);
+                settings.rightAdd = KeyRow("오른손 12키 추가 (검지 다음, 5키는 맨 뒤 키만)", settings.rightAdd);
+                settings.rightSeq7 = KeyRow("오른손 14키 순서 (7개)", settings.rightSeq7);
+                settings.rightSeq8 = KeyRow("오른손 16키 순서 (8개, 위아래 번갈아)", settings.rightSeq8);
+            }
+            var bad = new List<string>();
+            int cnt = 0;
+            foreach (var txt in new[] { settings.leftFingers, settings.leftThumbs, settings.left14, settings.left16, settings.rightFingers, settings.rightAdd, settings.rightSeq7, settings.rightSeq8 })
+                cnt += Native.ParseKeys(txt, bad).Count;
+            GUILayout.Label(bad.Count > 0 ? "<color=#ff6060>알 수 없는 키: " + string.Join(" ", bad) + "</color>" : $"키 {cnt}개 인식됨");
+
+            GUILayout.Space(8);
+            settings.baseMaxBpm = Num("2키 기준 (체감 BPM)", settings.baseMaxBpm, "이 이하는 양손 교대. 넘으면 4키 → 8키 → 16키");
+            settings.oneKeyBpm = Num("1키 기준 (체감 BPM)", settings.oneKeyBpm, "이 이하는 주손 1키로만. 0 = 끔");
+            settings.burstBpm = Num("한계 손속도 (체감 BPM)", settings.burstBpm, "잠깐은 2키 기준보다 빠르게 쳐도 되는 상한 (예: 2키 1000이면 1200). 0 = 끔");
+            settings.maxChord = (int)Num("한 손 동타 최대 개수", settings.maxChord, "넘으면 양손으로 나눔");
+            settings.maxSubRun = (int)Num("부손 연속 허용 횟수", settings.maxSubRun, "넘으면 주손으로 넘김. -1 = 끔");
+            GUILayout.Space(8);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("셋잇단 연타", GUILayout.Width(230));
+            settings.triMode = GUILayout.Toolbar(Mathf.Clamp(settings.triMode, 0, 2), TriModeNames, GUILayout.Width(330));
+            GUILayout.Label(settings.triMode == 0 ? "치던 손속 유지, 동타가 짝수 칸마다 놓이면 4키" : settings.triMode == 1 ? "박에 맞으면 항상 셋잇단으로" : "항상 2타·4타씩");
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            settings.handMode = GUILayout.Toggle(settings.handMode == 1, " 새 손 배정 방식 (끄면 예전 방식)") ? 1 : 0;
+            if (curFloors > 0)
+            {
+                string cur; if (!pinMap.TryGetValue(curFloors, out cur)) cur = "";
+                string edited = KeyRow("손 지정 (지금 맵, 타일 " + curFloors + "개)", cur);
+                if (edited != cur) pinMap[curFloors] = edited;
+                var badPins = new List<string>();
+                int nPins = Planner.ParsePins(edited, settings.rightMain, badPins).Count;
+                GUILayout.Label(badPins.Count > 0 ? "<color=#ff6060>읽지 못한 항목: " + string.Join(" ", badPins) + "</color>  (예: 8591R 8695L)"
+                    : "타일 번호 + R/L, 띄어서 적기. 예: 8591R 8695L — 지정 " + nPins + "개");
+            }
+            else GUILayout.Label("손 지정·셋잇단 구간 지정은 맵을 한 번 시작한 뒤에 적을 수 있습니다 (맵마다 따로 저장).");
+            if (curFloors > 0)
+            {
+                string curT; if (!triMap.TryGetValue(curFloors, out curT)) curT = "";
+                string editedT = KeyRow("셋잇단 구간 지정 (지금 맵)", curT);
+                if (editedT != curT) triMap[curFloors] = editedT;
+                var badT = new List<string>();
+                int nT = Planner.ParseTriRanges(editedT, badT).Count;
+                GUILayout.Label(badT.Count > 0 ? "<color=#ff6060>읽지 못한 항목: " + string.Join(" ", badT) + "</color>  (예: 1570-1627:4 68-116:3)"
+                    : "타일 범위 + :3(셋잇단) 또는 :4(4키), 띄어서 적기. 예: 1570-1627:4 68-116:3 — 지정 " + nT + "개. 위의 자동/3키/4키보다 우선");
+            }
+            GUILayout.Label("타법 표 저장: Mods/FingerMacro/last_plan.txt");
+            settings.minRepeatMs = Num("같은 키 재입력 최소 간격(ms)", settings.minRepeatMs, "채터 차단 간격 이상");
+            settings.offsetMs = Num("전체 오프셋(ms)", settings.offsetMs, "+ 늦게 / - 빠르게");
+            settings.jitterMs = Num("잔떨림(ms)", settings.jitterMs, "타격마다 흔들리는 정도");
+            settings.driftMs = Num("흐름 흔들림(ms)", settings.driftMs, "천천히 밀리고 당겨지는 정도");
+            settings.repGuardMs = Num("보호 지연(ms)", settings.repGuardMs, "재입력 간격이 딱 붙은 타격을 이만큼 늦춰 누름. 0 = 끔");
+            settings.maxErrMs = Num("오차 한계(ms)", settings.maxErrMs, "잔떨림 + 흐름 흔들림의 상한");
+            settings.holdMs = Num("키 누르고 있는 시간(ms)", settings.holdMs, "빠른 구간에선 자동으로 짧아짐");
+            GUILayout.Label("설정은 레벨을 다시 시작해야 적용됩니다.");
+        }
+    }
+}

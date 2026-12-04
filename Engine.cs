@@ -1,0 +1,110 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+
+namespace FingerLab
+{
+    internal struct Ev
+    {
+        public double t;   // 곡 위치 0 기준 실제 시간(초, 피치 반영)
+        public ushort vk;
+        public bool up;
+    }
+
+    internal class Schedule
+    {
+        public Ev[] ev;
+        public int idx;
+        public double pitch;
+        public object level;
+        public int floorCount;
+        public int notes;
+        public int maxKeys;
+        public string summary = "";
+        // 화면 표시용: 박(주손 칸 + 부손 칸)마다 첫 타격 시각과 왼손·오른손이 치는 키 수
+        public double[] rowT; public byte[] rowL, rowR;
+    }
+
+    internal class Note
+    {
+        public double t;
+        public bool hold;
+        public double release = double.NaN;
+        public int tile;      // 타일 번호
+        public double beat;   // 이 타격 시점의 직선 타일 한 박 길이(초)
+        public int slot;      // 박자 칸 번호(짝수 = 주손)
+        public bool mainHand;
+        public ushort vk;
+        public double down, up;
+    }
+
+    /// <summary>정해진 시각에 키를 누르고 떼는 전용 스레드.</summary>
+    internal static class Engine
+    {
+        public static volatile Schedule schedule;
+        public static long zeroTick;          // 곡 위치 0에 해당하는 시계 값 (매 프레임 갱신)
+        public static volatile int sent;
+
+        private static Thread thread;
+        private static volatile bool alive;
+        private static readonly object gate = new object();
+        private static readonly HashSet<ushort> pressed = new HashSet<ushort>();
+
+        public static void Start()
+        {
+            if (thread != null) return;
+            alive = true;
+            thread = new Thread(Loop) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "FingerMacro" };
+            thread.Start();
+        }
+
+        public static void Shutdown()
+        {
+            alive = false;
+            Stop();
+            thread = null;
+        }
+
+        public static void Stop()
+        {
+            schedule = null;
+            lock (gate)
+            {
+                foreach (var k in pressed) Native.Send(k, true);
+                pressed.Clear();
+            }
+        }
+
+        private static void Loop()
+        {
+            Native.timeBeginPeriod(1);
+            try
+            {
+                while (alive)
+                {
+                    var sch = schedule;
+                    if (sch == null || sch.idx >= sch.ev.Length) { Thread.Sleep(2); continue; }
+                    var ev = sch.ev[sch.idx];
+                    long target = Interlocked.Read(ref zeroTick) + (long)(ev.t * 1e7);
+                    long rem = target - Clock.Now;
+                    if (rem > 30000) { Thread.Sleep(1); continue; }   // 3ms 넘게 남으면 쉼
+                    if (rem > 0) continue;                              // 마지막 구간은 바쁜 대기
+                    lock (gate)
+                    {
+                        if (schedule != sch) continue;
+                        if (ev.up)
+                        {
+                            if (pressed.Remove(ev.vk)) Native.Send(ev.vk, true);
+                        }
+                        else if (rem > -800000)   // 80ms 넘게 늦은 누름은 버림
+                        {
+                            if (pressed.Add(ev.vk)) { Native.Send(ev.vk, false); sent++; }
+                        }
+                        sch.idx++;
+                    }
+                }
+            }
+            finally { Native.timeEndPeriod(1); }
+        }
+    }
+}

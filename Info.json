@@ -1,0 +1,8 @@
+{
+  "Id": "FingerMacro",
+  "DisplayName": "FingerMacro",
+  "Author": "hyun",
+  "Version": "0.1.0",
+  "AssemblyName": "FingerMacro.dll",
+  "EntryMethod": "FingerLab.Main.Load"
+}
