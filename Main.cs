@@ -24,25 +24,27 @@ namespace FingerLab
         public string leftThumbs = "C,Space";
         public string left14 = "Tab,Caps,1,LCtrl,2,E,Space";
         public string left16 = "Tab,Caps,1,LCtrl,2,C,E,Space";
-        public float baseMaxBpm = 900f;      // 양손 검지 교대(2키 기반)로 칠 수 있는 최대 BPM
+        public float baseMaxBpm = 1000f;     // 양손 검지 교대(2키 기반)로 칠 수 있는 최대 BPM
         public float oneKeyBpm = 400f;       // 이 체감 BPM 이하는 주손 검지 1키로만 친다 (0 = 끔)
-        public float burstBpm = 0f;          // 순간 손속 천장: 잠깐은 2키 한계보다 이만큼까지 빠르게 쳐도 된다 (0 = 끔)
+        public float burstBpm = 1200f;       // 순간 손속 천장: 잠깐은 2키 한계보다 이만큼까지 빠르게 쳐도 된다 (0 = 끔)
         public float fixedSlotBpm = 0f;      // 기준 손속을 직접 고정 (0 = 자동)
-        public int maxChord = 3;             // 한 손으로 치는 동타 최대 개수 (넘으면 양손으로 나눔)
+        public int maxChord = 5;             // 한 손으로 치는 동타 최대 개수 (넘으면 양손으로 나눔)
         public int maxSubRun = 2;            // 부손만 연속으로 칠 수 있는 횟수 (넘으면 주손으로 복귀, -1 = 끔)
-        public float minRepeatMs = 95f;     // 같은 키 재입력 최소 간격 (채터 차단 90ms보다 크게)
-        public float jitterMs = 3f;
-        public float driftMs = 4f;
-        public float maxErrMs = 12f;
-        public float holdMs = 65f;
+        public float minRepeatMs = 80f;     // 같은 키 재입력 최소 간격 (키보드 채터 차단 간격 이상으로)
+        public float jitterMs = 0f;
+        public float driftMs = 0f;
+        public float maxErrMs = 0f;
+        public float holdMs = 55f;
         public float offsetMs = 0f;
         public bool overlay = true;
-        public float ovX = -1f, ovY = -1f;   // 타법 표 위치(화면 픽셀, -1 = 왼쪽 위 기본 자리)
-        public float ovSize = 100f;          // 타법 표 크기(%)
+        public float ovX = 180f, ovY = 10f;  // 타법 표 위치(화면 픽셀, -1 = 왼쪽 위 기본 자리)
+        public float ovSize = 120f;          // 타법 표 크기(%)
         public bool rollRelease = true;
         public float repGuardMs = 2f;        // 보호 지연(ms): 같은 키 재입력 간격이 한계에 딱 붙은 타격은 이만큼까지 늦춰 눌러 간격을 그만큼 벌린다 (0 = 끔)
         public int triMode = 0;              // 셋잇단 연타: 0 = 자동(치던 손속을 유지하는 쪽), 1 = 셋잇단 3키(박에 맞으면 항상 셋잇단으로), 2 = 셋잇단 4키(항상 2타·4타씩)
         public int handMode = 1;             // 손 배정 방식: 0 = 기존(규칙), 1 = 새 방식(벌점 최소화)
+        public int restMode = 2;             // 쉰 뒤 손: 0 = 주손부터(기존), 1 = 박 유지(한 칸 쉰 엇박은 부손이 이어 침 + 수평 타일이 정박인 구간은 박 격자에 맞춰 손을 고정),
+                                             //           2 = 박 엔진(1 에 더해, 주손 판별 엔진(Beat.cs)이 확신하는 칸은 정박 = 주손으로 맞춘다)
         [System.Xml.Serialization.XmlIgnore] public string handPins = "";        // 손 지정 목록: "8591R 8695L" (타일 번호 + R/L)
 
         public override void Save(UnityModManager.ModEntry modEntry) => Save(this, modEntry);
@@ -207,6 +209,12 @@ namespace FingerLab
             Interlocked.Exchange(ref Engine.zeroTick, zero);
         }
 
+        private static bool AngNear(double a, double b)
+        {
+            double d = Math.Abs(a - b) % 360; if (d > 180) d = 360 - d;
+            return d < 2;
+        }
+
         private static void BuildSchedule(scrController c, scrLevelMaker lm, double pitch)
         {
             Engine.Stop();
@@ -216,6 +224,22 @@ namespace FingerLab
             int start = c.currFloor != null ? c.currFloor.seqID : 0;
             var notes = new List<Note>();
             Note last = null;
+            // 타일 방향(앞 타일 → 이 타일). 채보의 각도 값(floatDirection)이 앞 타일에 적혀 있는지 이 타일에 적혀 있는지는 실제 타일 위치와 맞춰 보고 정한다.
+            int dirMode = 0;   // 0 = 위치로 계산, 1 = 앞 타일의 값, 2 = 이 타일의 값
+            try
+            {
+                int mPrev = 0, mCur = 0, tot = 0;
+                for (int i = 1; i < floors.Count; i++)
+                {
+                    Vector3 dp = floors[i].transform.position - floors[i - 1].transform.position;
+                    if (dp.sqrMagnitude < 1e-4f) continue;
+                    double a = Math.Atan2(dp.y, dp.x) * 180 / Math.PI; tot++;
+                    if (AngNear(a, floors[i - 1].floatDirection)) mPrev++;
+                    if (AngNear(a, floors[i].floatDirection)) mCur++;
+                }
+                if (tot > 0 && Math.Max(mPrev, mCur) >= 0.7 * tot) dirMode = mPrev >= mCur ? 1 : 2;
+            }
+            catch { dirMode = 0; }
             for (int i = Math.Max(1, start + 1); i < floors.Count; i++)
             {
                 var f = floors[i]; var prev = floors[i - 1];
@@ -234,6 +258,14 @@ namespace FingerLab
                     last.release = t + 0.02;                       // 홀드→홀드: 새로 누른 뒤에 뗌
                 }
                 last = new Note { t = t, hold = isHold, tile = i, beat = 60.0 / (baseBpm * prev.speed) / pitch };
+                try
+                {
+                    double fd = dirMode == 1 ? prev.floatDirection : dirMode == 2 ? f.floatDirection : 999;
+                    if (dirMode == 0) { Vector3 dp = f.transform.position - prev.transform.position; if (dp.sqrMagnitude >= 1e-4f) fd = Math.Atan2(dp.y, dp.x) * 180 / Math.PI; }
+                    if (Math.Abs(fd - 999) > 0.5) { fd %= 360; if (fd < 0) fd += 360; last.dir = fd; }
+                }
+                catch { }
+                try { if (f.holdLength <= -1 && f.extraBeats > 0) last.pause = f.extraBeats; } catch { }   // 쉬는 타일(홀드가 늘린 박은 뺀다)
                 notes.Add(last);
             }
             foreach (var n in notes) if (n.hold && double.IsNaN(n.release)) n.hold = false;
@@ -244,18 +276,21 @@ namespace FingerLab
             Planner.OptTriBeat = settings.triMode != 2; Planner.OptTriBeatKeep = settings.triMode == 0; Planner.OptTriAccent = settings.triMode == 0;
             { string triTxt; Planner.TriRanges = triMap.TryGetValue(curFloors, out triTxt) ? triTxt : ""; }
             Planner.RepGuard = Math.Max(0, settings.repGuardMs) / 1000.0;
+            Planner.RestUnit = settings.restMode >= 1; Planner.OptDirBeat = settings.restMode >= 1; Planner.OptBeatEng = settings.restMode == 2;
             var sch = Planner.Build(notes, settings, pitch, plan);
             try
             {
                 File.WriteAllText(Path.Combine(mod.Path, "last_plan.txt"), plan.ToString(), new UTF8Encoding(false));
                 var nb = new StringBuilder();
                 // 오프라인에서 똑같이 다시 돌려 볼 수 있게 반올림 없이 적는다 (홀드 여부·떼는 시각 포함).
-                nb.AppendLine("tile,time_ms,beat_ms,hold,release_ms");
+                nb.AppendLine("tile,time_ms,beat_ms,hold,release_ms,dir,pause");
                 foreach (var n in notes)
                     nb.Append(n.tile).Append(',').Append((n.t * 1000).ToString("R", CultureInfo.InvariantCulture))
                       .Append(',').Append((n.beat * 1000).ToString("R", CultureInfo.InvariantCulture))
                       .Append(',').Append(n.hold ? '1' : '0')
-                      .Append(',').AppendLine(n.hold && !double.IsNaN(n.release) ? (n.release * 1000).ToString("R", CultureInfo.InvariantCulture) : "");
+                      .Append(',').Append(n.hold && !double.IsNaN(n.release) ? (n.release * 1000).ToString("R", CultureInfo.InvariantCulture) : "")
+                      .Append(',').Append(double.IsNaN(n.dir) ? "" : n.dir.ToString("0.##", CultureInfo.InvariantCulture))
+                      .Append(',').AppendLine(n.pause > 0 ? n.pause.ToString("0.####", CultureInfo.InvariantCulture) : "");
                 File.WriteAllText(Path.Combine(mod.Path, "last_notes.csv"), nb.ToString(), new UTF8Encoding(false));
             }
             catch { }
@@ -521,6 +556,7 @@ namespace FingerLab
         private static readonly Dictionary<string, string> numBuf = new Dictionary<string, string>();
 
         private static readonly string[] TriModeNames = { "자동", "셋잇단 3키", "셋잇단 4키" };
+        private static readonly string[] RestModeNames = { "주손부터", "박 유지", "박 엔진" };
 
         private static void OnGUI(UnityModManager.ModEntry e)
         {
@@ -566,6 +602,12 @@ namespace FingerLab
             GUILayout.Label("셋잇단 연타", GUILayout.Width(230));
             settings.triMode = GUILayout.Toolbar(Mathf.Clamp(settings.triMode, 0, 2), TriModeNames, GUILayout.Width(330));
             GUILayout.Label(settings.triMode == 0 ? "치던 손속 유지, 동타가 짝수 칸마다 놓이면 4키" : settings.triMode == 1 ? "박에 맞으면 항상 셋잇단으로" : "항상 2타·4타씩");
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("쉰 뒤 손", GUILayout.Width(230));
+            settings.restMode = GUILayout.Toolbar(Mathf.Clamp(settings.restMode, 0, 2), RestModeNames, GUILayout.Width(330));
+            GUILayout.Label(settings.restMode == 0 ? "쉬고 나면 주손부터" : settings.restMode == 1 ? "한 칸 쉰 엇박은 부손이 이어 침, 수평 타일이 정박인 구간은 정박 = 주손" : "박 유지 + 박 판별 엔진: 동타·긴 쉼·가속 타일·쉬는 타일을 근거로 정박을 찾아 주손에 맞춤");
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             settings.handMode = GUILayout.Toggle(settings.handMode == 1, " 새 손 배정 방식 (끄면 예전 방식)") ? 1 : 0;

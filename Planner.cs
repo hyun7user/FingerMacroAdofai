@@ -620,7 +620,7 @@ namespace FingerLab
         }
 
         /// <summary>잰 칸 길이 S 를 채보의 박 길이에 맞는 정확한 값으로 고친다(박의 간단한 분수배). 맞는 분수가 없으면 직전 값(거의 같을 때)이나 S 그대로.</summary>
-        private static double ExactS(double S, double beat, double prev, bool prevExact, out bool exact)
+        internal static double ExactS(double S, double beat, double prev, bool prevExact, out bool exact)
         {
             if (beat > 0)
             {
@@ -716,7 +716,10 @@ namespace FingerLab
             {
                 int e = i; double maxIn = 0;
                 // 동타 = 30도 이하로 붙은 타일. 박 길이를 알면 각도로도 거른다(60도 연타가 빠르다고 동타가 되지 않게).
-                while (e + 1 < N && e - i < 7 && notes[e + 1].t - notes[e].t < 0.025
+                // 채보로 정확히 30도 이하인 타일은 25ms 를 조금 넘어도(Chord30Max 까지) 동타로 본다: 394BPM 의 30도 = 25.4ms 플램이 0.4ms 차이로 낱개가 되면
+                // 간격이 25·127·152ms 로 섞여 보여 칸 길이가 타격마다 바뀐다.
+                while (e + 1 < N && e - i < 7
+                       && (notes[e + 1].t - notes[e].t < 0.025 || (OptChord30 && notes[e + 1].beat > 0 && notes[e + 1].t - notes[e].t < Chord30Max && notes[e + 1].t - notes[e].t <= notes[e + 1].beat / 6 * 1.02))
                        && (notes[e + 1].beat <= 0 || notes[e + 1].t - notes[e].t <= notes[e + 1].beat / 3 * 1.1))
                 { maxIn = Math.Max(maxIn, notes[e + 1].t - notes[e].t); e++; }
                 double after = e + 1 < N ? notes[e + 1].t - notes[e].t : 10.0;
@@ -1085,6 +1088,26 @@ namespace FingerLab
                         if (fromOne && StatLog != null) StatLog.Add(notes[i].tile + " oneout");
                         bool take = forced || slowSection || !triplet || triFit || sTri || back || tupFit || fromOne || evenWant;
                         if (!take && wantForce) { take = true; forced = true; unitForced = true; }
+                        if (take && OptDeferFine && c < DeferFineRatio * S && S >= sMin * 0.999 && sOne < 1e6 && S < sOne * 0.999 && i > 0 && i + 1 < N
+                            && Math.Abs(Math.Log((notes[i + 1].t - t) / S)) < 0.06 && Math.Abs(Math.Log((t - notes[i - 1].t) / S)) < 0.06)
+                        { take = false; if (StatLog != null) StatLog.Add(notes[i].tile + " deferfine"); }
+                        // 뭉치의 꼬리(앞 타격에 20ms 안으로 붙고 뒤는 0.4칸 이상 빈 타격)가 이미 시작된 칸의 앞쪽에 있는데 거기서 칸을 바꾸려는 경우: 바로 뒤의 뭉치 두 개가
+                        // 지금 칸에는 맞고(첫째는 칸의 시작 자리, 둘째는 반 칸 자리까지) 새 칸에는 안 맞으면 바꾸지 않는다. 꼬리에서 다음 타격까지의 간격 하나만 보고
+                        // 잡힌 칸이다(동타 바로 뒤 18ms 의 낱개에서 71→95ms 로 바꿨다가 다음 타격에서 되돌아온 예). 꼬리 타격 하나가 새 칸이 되면
+                        // 한 박 안에 칸이 하나 더 생겨 그 뒤로 주손이 뒤집힌다.
+                        if (take && !forced && OptTailStay && !oneKeyHit && i > 0 && i + 1 < N && notes[i - 1].slot == slot && t - notes[i - 1].t < 0.020 && notes[i + 1].t - t >= 0.4 * S && (t - s0) / S < InSlot)
+                        {
+                            bool oldOk = true, newOk = true; int ns = 0;
+                            for (int q = i + 1; q < N && ns < 2 && notes[q].t - t <= 4.1 * S; q++)
+                            {
+                                if (notes[q].t - notes[q - 1].t < 0.4 * S) continue;
+                                ns++;
+                                double xo = (notes[q].t - s0) / S, xn = (notes[q].t - t) / c;
+                                if (ns == 1 ? (Math.Round(xo) < 1 || Math.Abs(xo - Math.Round(xo)) > StayFitTol) : Math.Abs(2 * xo - Math.Round(2 * xo)) > 2 * StayFitTol) oldOk = false;
+                                if (Math.Abs(xn - Math.Round(xn)) > 0.2) newOk = false;
+                            }
+                            if (ns >= 2 && oldOk && !newOk) { take = false; if (StatLog != null) StatLog.Add(notes[i].tile + " tailstay"); }
+                        }
                         // 바로 뒤의 동타·뭉치들이 지금 칸에는 딱딱 맞고 새 칸에는 안 맞으면 칸을 바꾸지 않는다
                         // (긴 뭉치 하나 때문에 한두 칸만 다른 박자로 갔다 오면 칸 수가 하나 어긋나 그 뒤로 주손이 뒤집힌다).
                         // 뭉치의 첫 타격 = 앞 간격이 0.4칸 이상인 타격. 그런 타격이 8칸 안에 StayFitN개 있을 때만 본다(틈 없는 연타는 해당 없음).
@@ -1213,7 +1236,10 @@ namespace FingerLab
                         // 길고 짧은 간격이 번갈아 나오는 박자(쌍이 되풀이됨)를 "긴 간격부터" 읽은 자리, 곧 뭉치의 꼬리(앞 타격에 20ms 안으로 붙어 있고 뒤는 빔)에서
                         // 전환이 걸린 경우도 같다: 그 뭉치가 이 칸을 시작했으면 칸을 끊지 않고, 새 박자는 뭉치의 첫 타격에서 시작한 것으로 본다
                         // (끊으면 뭉치가 3+1로 갈리고 뒤의 쌍이 한 타씩 어긋나 묶인다).
-                        if (OptTailKeep && !keepSlot && take && !oneKeyHit && !forced && lastSwA > lastSwB && lastSwB > 0 && notes[i - 1].slot == slot && t - notes[i - 1].t < 0.020
+                        // (길고 짧은 간격이 번갈아 나오는 박자가 아니어도, 3타 이상 붙은 뭉치의 꼬리에서 바로 연타가 이어지고 뭉치의 길이가 그 연타의 한 간격과 같으면 같다(OptTailKeepAny):
+                        //  연타가 뭉치의 첫 타격에서 시작한 것이고 뭉치는 그 첫 간격을 잘게 채운 꾸밈이다. 5.7·11.4·17ms 로 벌어지는 4타 뭉치의 넷째 타격에서
+                        //  136→68ms 전환이 걸려 3+1 로 갈리고, 넷째 타격이 반대손으로 넘어간 예.)
+                        if (OptTailKeep && !keepSlot && take && !oneKeyHit && !forced && ((lastSwA > lastSwB && lastSwB > 0) || (OptTailKeepAny && cnt >= 2 && common > 0 && i + 1 < N && Math.Abs((t - notes[i - cnt].t) / common - 1) <= 0.08 && Math.Abs(Math.Log((notes[i + 1].t - t) / common)) < 0.08)) && notes[i - 1].slot == slot && t - notes[i - 1].t < 0.020
                             && i + 1 < N && notes[i + 1].t - t >= 1.9 * (t - notes[i - 1].t) && (t - notes[i - cnt].t) / c < InSlot)
                         {
                             // 이 칸의 첫 타격부터 여기까지가 한 뭉치인가: 안쪽 간격은 모두 20ms 미만이고, 뭉치 앞뒤는 안쪽 가장 큰 간격의 1.9배 이상 비어 있다
@@ -1245,6 +1271,9 @@ namespace FingerLab
                             lastSwAt = i; lastSwFrom = S; lastSwOn = Math.Abs(xo - Math.Round(xo)) <= 0.08 && Math.Abs(Math.Log(c / S)) > 0.10 && !Pow2(c / S);   // 2배·절반 전환은 잇단이 아니다(같은 격자를 나눠 칠 뿐)
                         }
                         if (take) { hist.Add(S); histAt.Add(i); prevS = S; prevSlow = sSlow; S = c; sFresh = c; sOneKey = oneKeyHit; sBeat = notes[i].beat; sRef = c; sSlow = slowSection; swTup = tupFit; switched = !(tempoDrift || keepSlot); oneKeyStart = oneKeyHit; sTri = triFit; StatSwitch++; }
+                        // 칸을 끊지 않고 길이만 바꾼 경우(뭉치의 꼬리에서 걸린 전환): 이 칸에 먼저 들어간 타격들도 새 칸 길이로 적어 둔다.
+                        // 예전 길이로 남으면 뒤 단계가 이 칸만 빠른 칸으로 본다(6타 4+2 칸을 손날 대신 엄지로 친 예: 88ms 로 적혀 있어 "느린 칸" 기준 90ms 에 못 미침).
+                        if (take && keepSlot && OptKeepSlotS) for (int q = i - cnt; q < i; q++) if (q >= 0 && notes[q].slot == slot) segS[q] = c;
                         // 뭉치·단위 반복 때문에 잠깐 바꾼 칸(clusterS·unitS)은 "예전 손속" 기록에 남기지 않는다: 그 구간을 벗어나면 기록을 구간 전으로 되돌린다
                         // (남겨 두면 한참 뒤에 그 길이로 "되돌아가는" 전환이 생겨 다른 악구의 칸까지 바뀐다).
                         if (take && OptExcur)
@@ -1777,7 +1806,8 @@ namespace FingerLab
                                 double cs = 0, cf = 0;
                                 if (lead) { if (h == 1) cs = DpKeep; else cs = DpLeadMain; }
                                 else if (keep && hp == 1 && h == 1) cs = DpKeep;
-                                else if (steady) { if (h == 1) cs = DpRestSteady; if ((h == hp) != ((d & 1) == 0)) cs += DpFlipSteady; }
+                                else if (steady) { int dS = d; if (RestUnit && RestUnitD && segS[a0] > 0) { double r9 = ss / segS[a0]; int rn9 = (int)Math.Round(r9); if (rn9 >= 1 && Math.Abs(r9 - rn9) < 0.15) dS = rn9; } bool keepSub = RestUnit && RestUnitKeep && h == 1 && hp == 1 && (dS & 1) == 0;   // 부손이 한 칸 쉬고 이어 침: 벌점을 거의 주지 않는다(그래야 이 벌점을 피하려고 앞 구간을 뒤집지 않는다)
+                                    if (h == 1) cs = keepSub ? DpKeep - (mainStart[a0] ? DpFast : 0) : DpRestSteady; if ((h == hp) != ((dS & 1) == 0)) cs += DpFlipSteady; }
                                 else if (h == 1) cs = DpRest;      // 느린 간격 뒤는 주손이 받는다
                                 if (h == 1 && accOn) c += DpAccOn;
                                 if (h == 1 && hp == 1) cf += DpSubRun;
@@ -1855,7 +1885,7 @@ namespace FingerLab
             if (OptGridLock && N > 0)
             {
                 var ub = new List<int>(); for (int q = 0; q < N; q++) if (q == 0 || notes[q].slot != notes[q - 1].slot) ub.Add(q);
-                int U2 = ub.Count; var gk = new int[U2]; var on = new bool[U2]; var keepAbs = new bool[U2]; var sec = new int[U2]; var oh = new int[U2];
+                int U2 = ub.Count; var gk = new int[U2]; var on = new bool[U2]; var ong = new bool[U2]; var gres = new double[U2]; var keepAbs = new bool[U2]; var sec = new int[U2]; var oh = new int[U2];
                 int nsec = -1; double off = 0;
                 for (int u = 0; u < U2; u++)
                 {
@@ -1869,7 +1899,7 @@ namespace FingerLab
                     keepAbs[u] = sOne < 1e6 && a1 > 0 && notes[a1].t - notes[a1 - 1].t >= sOne * 0.999 && (b1 + 1 >= N || notes[b1 + 1].t - notes[b1].t >= sOne * 0.999);
                     // 앞뒤 칸이 모두 한 칸 넘게 떨어진 타격(띄엄띄엄 치는 엇박 등)은 번갈아 치는 흐름이 아니므로 위 단계가 정한 손(주손 복귀 등)을 그대로 둔다.
                     if (!(u > 0 && t1 - notes[ub[u - 1]].t < 1.5 * S1) && !(u + 1 < U2 && notes[ub[u + 1]].t - t1 < 1.5 * S1)) keepAbs[u] = true;
-                    if (Math.Abs(res) <= GridLockTol) { gk[u] = kk; on[u] = !keepAbs[u]; off += 0.5 * res * S1; }
+                    if (Math.Abs(res) <= GridLockTol) { gk[u] = kk; ong[u] = true; gres[u] = Math.Abs(res); on[u] = !keepAbs[u]; off += 0.5 * res * S1; }
                 }
                 var cnt = new int[nsec + 1, 2]; var wsum = new double[nsec + 1, 2]; var wn = new int[nsec + 1, 2]; var secP = new int[nsec + 1];
                 for (int u = 0; u < U2; u++) if (on[u]) { cnt[sec[u], (gk[u] & 1) ^ oh[u]]++; wsum[sec[u], gk[u] & 1] += (u + 1 < U2 ? ub[u + 1] : N) - ub[u]; wn[sec[u], gk[u] & 1]++; }
@@ -1882,17 +1912,61 @@ namespace FingerLab
                     double dw = wsum[z, 0] / Math.Max(1, wn[z, 0]) - wsum[z, 1] / Math.Max(1, wn[z, 1]);
                     if (Math.Abs(dw) >= GridLockW) secP[z] = dw > 0 ? 0 : 1;
                 }
+                // 타일 방향 근거(OptDirBeat, 설정 restMode = 1): 주변(앞뒤 DirWin 칸)에서 수평이 아닌 타일이 한쪽 박에만 몰려 있고 반대쪽 박은 수평 타일이면
+                // "수평 = 정박"으로 본다(사용자 2026-12-05). 그 자리의 칸만 박 격자에 맞춘다(정박 = 주손). 타일이 전부 수평인 구간은 근거가 없으므로 건드리지 않는다.
+                int[] locP = null, weakP = null;
+                if (OptDirBeat)
+                {
+                    locP = new int[U2]; weakP = new int[U2]; var hz = new int[U2];   // 1 = 수평, 2 = 수평 아님, 0 = 모름
+                    for (int u = 0; u < U2; u++)
+                    {
+                        locP[u] = -1; weakP[u] = -1; double dd = notes[ub[u]].dir;
+                        if (!double.IsNaN(dd)) { double m = Math.Abs(dd) % 180; hz[u] = (m < DirTol || m > 180 - DirTol) ? 1 : 2; }
+                    }
+                    for (int u = 0; u < U2; u++)
+                    {
+                        if (!ong[u]) continue;
+                        int v0 = 0, v1 = 0, h0 = 0, h1 = 0;
+                        for (int v = Math.Max(0, u - DirWin); v <= Math.Min(U2 - 1, u + DirWin); v++)
+                        {
+                            if (sec[v] != sec[u] || !ong[v] || hz[v] == 0 || gres[v] > DirRes) continue;   // 박에서 살짝 벗어난 타격(1/4칸 등)은 근거로 세지 않는다
+                            if (hz[v] == 2) { if ((gk[v] & 1) == 0) v0++; else v1++; } else { if ((gk[v] & 1) == 0) h0++; else h1++; }
+                        }
+                        int nv = v0 + v1, vp = v0 >= v1 ? 0 : 1;
+                        if (nv >= DirMinV && Math.Max(v0, v1) >= DirFrac * nv && (vp == 0 ? h1 : h0) >= DirMinH) locP[u] = 1 - vp;
+                        // 약한 근거(수평 아닌 타일이 DirMinVWeak 개뿐): 번지지 않고, 쉬었다 들어오는 칸 하나에만 쓴다(뒤집힌 흐름을 쉼 뒤에 그대로 잇지 않게).
+                        else if (nv >= DirMinVWeak && Math.Max(v0, v1) == nv && (vp == 0 ? h1 : h0) >= DirMinH) weakP[u] = 1 - vp;
+                    }
+                    // 근거가 잡힌 자리와 끊김 없이 이어진 흐름(한 칸 간격, 또는 한 칸 쉼)은 같은 박이다: 앞뒤로 번져 나간다(DirSpread 칸까지).
+                    if (DirSpread > 0)
+                    {
+                        var dist = new int[U2];
+                        for (int u = 1; u < U2; u++)
+                            if (locP[u] < 0 && locP[u - 1] >= 0 && dist[u - 1] < DirSpread && sec[u] == sec[u - 1] && ong[u] && notes[ub[u]].t - notes[ub[u - 1]].t < 2.2 * segS[ub[u]]) { locP[u] = locP[u - 1]; dist[u] = dist[u - 1] + 1; }
+                        for (int u = U2 - 2; u >= 0; u--)
+                            if (locP[u] < 0 && locP[u + 1] >= 0 && dist[u + 1] < DirSpread && sec[u] == sec[u + 1] && ong[u] && notes[ub[u + 1]].t - notes[ub[u]].t < 2.2 * segS[ub[u]]) { locP[u] = locP[u + 1]; dist[u] = dist[u + 1] + 1; }
+                    }
+                }
                 var nh = new int[U2]; int lockN = 0;
                 for (int u = 0; u < U2; u++)
                 {
                     int a1 = ub[u]; int c0 = cnt[sec[u], 0], c1 = cnt[sec[u], 1];
                     int P = secP[sec[u]];
+                    bool onU = on[u];
+                    if (locP != null && locP[u] < 0 && weakP[u] >= 0 && u > 0 && ong[u] && !keepAbs[u] && sec[u] == sec[u - 1]
+                        && notes[a1].t - notes[ub[u - 1]].t >= 1.5 * segS[a1] && notes[a1].t - notes[ub[u - 1]].t < 2.2 * segS[a1]) { P = weakP[u]; onU = true; }
+                    if (locP != null && locP[u] >= 0)
+                    {
+                        P = locP[u];
+                        // 한 칸 쉰 자리의 타격(앞뒤가 모두 느린 간격)도, 쉼이 두 칸 남짓이면 박에 맞춘다
+                        if (!onU && ong[u] && ((u > 0 && notes[a1].t - notes[ub[u - 1]].t < 2.2 * segS[a1]) || (u + 1 < U2 && notes[ub[u + 1]].t - notes[a1].t < 2.2 * segS[a1]))) onU = true;
+                    }
                     // 바로 앞 칸과 붙어 있으면(1.5칸 안) 구간이 달라도 앞 칸과의 교대 관계를 그대로 잇는다(구간 경계에서 같은 손이 연달아 치지 않게).
                     bool tight = u > 0 && notes[a1].t - notes[ub[u - 1]].t < 1.5 * segS[a1];
                     bool same = u > 0 && sec[u] == sec[u - 1];
                     int rel = u > 0 ? (oh[u] == oh[u - 1] ? nh[u - 1] : 1 - nh[u - 1]) : oh[u];
                     int cand = keepAbs[u] ? oh[u] : tight ? rel : (same && P >= 0 ? rel : oh[u]);
-                    if (on[u] && P >= 0)
+                    if (onU && P >= 0)
                     {
                         int want = (gk[u] & 1) ^ P;
                         if (!(tight && want == nh[u - 1])) cand = want;
@@ -1914,6 +1988,45 @@ namespace FingerLab
                     }
                 }
                 GridLockCount = lockN;
+            }
+
+            // 2-1h) 주손 판별 엔진(Beat.cs, 설정 restMode = 2 "박 엔진"): 엔진이 확신하는 칸은 정박 = 주손, 엇박 = 부손으로 맞춘다.
+            //   확신이 낮거나 박 격자 밖인 칸은 위 단계가 정한 손을 두되, 바로 앞 칸과 붙어 있으면 앞 칸과의 교대 관계를 그대로 잇는다.
+            //   맞추면 붙어 있는 앞 칸과 같은 손이 되는 자리(격자 밖 굴림 바로 뒤 등)는 건드리지 않는다. 손 지정 목록이 걸린 칸도 그대로 둔다.
+            if (OptBeatEng && N > 0)
+            {
+                var be = BeatEngine.Run(notes, segS, gOf, gSize);
+                int U3 = be.start.Length; var oh3 = new int[U3]; var nh3 = new int[U3]; int chg = 0;
+                for (int u = 0; u < U3; u++)
+                {
+                    int a1 = be.start[u], b1 = a1 + be.size[u] - 1;
+                    oh3[u] = notes[a1].slot & 1;
+                    bool tight = u > 0 && notes[a1].t - notes[be.start[u - 1]].t < 1.5 * segS[a1];
+                    int rel = u > 0 ? (oh3[u] == oh3[u - 1] ? nh3[u - 1] : 1 - nh3[u - 1]) : oh3[u];
+                    int cand = tight ? rel : oh3[u];
+                    bool pinned = false;
+                    if (pins.Count > 0) for (int q = a1; q <= b1; q++) if (pins.ContainsKey(notes[q].tile)) pinned = true;
+                    if (pinned) cand = oh3[u];
+                    else if (be.onGrid[u] && be.conf[u] >= BeatConf)
+                    {
+                        int want = be.onBeat[u] ? 0 : 1;
+                        if (!(tight && want == nh3[u - 1])) cand = want;
+                    }
+                    nh3[u] = cand; if (cand != oh3[u]) chg++;
+                }
+                if (chg > 0)
+                {
+                    int prevOld = 0, prevNew = 0;
+                    for (int u = 0; u < U3; u++)
+                    {
+                        int a1 = be.start[u], b1 = a1 + be.size[u] - 1, so = notes[a1].slot;
+                        int sn = u == 0 ? so : prevNew + Math.Max(1, so - prevOld);
+                        if ((sn & 1) != nh3[u]) sn++;
+                        for (int q = a1; q <= b1; q++) notes[q].slot = sn;
+                        prevOld = so; prevNew = sn;
+                    }
+                }
+                BeatEngChanged = chg;
             }
 
             // 2-1b) 박 앞의 꾸밈음: 느슨한 2타 묶음(20ms 이상 벌어짐)이 칸의 끝에 걸렸는데 둘째 타격이 정확히 다음 칸의 시작 자리(이 칸 첫 타격에서 한 칸 뒤)면
@@ -1965,6 +2078,9 @@ namespace FingerLab
                     g = e + 1;
                 }
             }
+
+            // 진단: 주손 판별 엔진(Beat.cs)의 판정을 지금 배정과 견준다. 배정에는 영향을 주지 않는다.
+            if (BeatReport != null) BeatEngine.Report(notes, segS, gOf, gSize, BeatReport);
 
             // 3) 칸 안에서 밖→안으로 손가락 배정
             var lastDown = new Dictionary<ushort, double>();
@@ -2316,6 +2432,20 @@ namespace FingerLab
         //  RestShortPrev: 쉬기 전까지 이어진 흐름(빠른 간격, 또는 박에 맞는 한 칸 쉼으로 이어진 타격)이 이 개수 이상일 때만 박을 잇는다. 두 칸 쉼·박에 안 맞는 간격에서 흐름이 끊긴다.
         //  RestShortNext: 쉰 뒤에 빠른 간격으로 이어지는 타격이 이 개수 이상이면(긴 연타의 첫머리) 예전처럼 주손부터 친다. 0 이면 끔.
         public static int RestShortPrev = 3, RestShortNext = 6;
+        // RestUnit(설정 restMode = 1 "박 유지"): 짧은 쉼(한 칸 비움) 뒤에 박을 잇는 규칙을 2~3타 묶음(꾸밈 동타·짧은 굴림)에도 적용한다. 앞뒤 흐름은 타격이 아니라 칸 시작끼리 잰다.
+        // 엇박 타격이 한 칸씩 띄워 이어지는 리듬(왼 · 쉼 · 왼 · 쉼 · 왼)에서 부손이 계속 받는다(사용자 2026-12-05 "왼손 유지"). Main 이 OptDirBeat 와 함께 켠다(처음에는 GridLockMode = 2 와 함께 켰으나, 사용자가 "수평인 게 정박" 조건으로 좁히자고 해서 타일 방향 근거가 있는 자리만 박 격자에 맞춘다).
+        public static bool RestUnit = false; public static int RestUnitMax = 3; public static bool RestUnitD = true, RestUnitKeep = true;
+        // OptDeferFine: 한 타씩 양손이 번갈아 치는 빠르기(칸 = 간격, 2키 기준 이상·1키 기준 미만)에서, 몇 타 뒤에 올 잘게 쪼개진 연타를 미리 보고 칸을 줄이지 않는다.
+        // 미리 줄이면 그 사이의 타격이 두 칸에 하나씩 놓여 한 손이 연달아 친다(사용자 2026-12-05 "27쯤부터 왜 왼손으로 침?"). 연타가 실제로 시작되는 타격에서 바꾼다.
+        // OptTailStay: 뭉치의 꼬리 타격(앞 타격에 20ms 안으로 붙고 뒤는 0.4칸 이상 빔, 이미 시작된 칸의 앞쪽)에서는, 바로 뒤의 뭉치 두 개가 지금 칸에 맞고 새 칸에 안 맞으면 칸 길이를 바꾸지 않는다.
+        public static bool OptTailStay = true;
+        // OptChord30: 채보의 박 길이로 30도 이하인 타일 쌍은 25ms 를 넘어도 Chord30Max(26ms = 385BPM 의 30도)까지 동타로 묶는다. 30ms 까지 넓히면 가속 맵(m24)의 플램 98타가 바뀐다.
+        public static bool OptChord30 = true; public static double Chord30Max = 0.026;
+        public static bool OptTailKeepAny = true, OptKeepSlotS = true;
+        public static bool OptDeferFine = true; public static double DeferFineRatio = 0.75;
+        public static List<string> BeatReport;   // 진단용(주손 판별 엔진 보고)
+        public static bool OptBeatEng = false; public static double BeatConf = 6; public static int BeatEngChanged;   // 주손 판별 엔진을 배정에 쓴다(설정 restMode = 2 "박 엔진")
+        public static bool OptDirBeat = false; public static int DirWin = 8, DirMinV = 4, DirMinVWeak = 99, DirMinH = 3; public static double DirFrac = 1.0, DirTol = 3; public static int DirSpread = 100000; public static double DirRes = 0.12;   // 3개·80% 기준은 Fractal Vertex 에서 우연히 맞아떨어진 자리가 많아 2011~ 등 100타 넘는 구간을 잘못 뒤집었다
         // 셋잇단(두 칸 = 한 박에 낱개 3타가 고르게): 박의 첫 타격만 앞 손이 치고 나머지 둘은 뒷손이 굴린다(오 / 왼왼). 사용자 결정(2026-12-04).
         // 예전에는 박 위치(0, 2/3, 4/3칸)대로 앞의 둘이 같은 칸에 들어가 앞 손 2타 + 뒷손 1타였다. false 면 예전대로.
         // OptTri12Chord: 세 타격 가운데 동타(여러 키를 한꺼번에)가 끼어 있어도 똑같이 나눈다(사용자 2026-12-04 "동타도 적용되지?"). 뒷손이 맡는 키 수가 한 손 키 수를 넘으면 제외.
@@ -2339,13 +2469,35 @@ namespace FingerLab
             int p = i - 1; while (p > 0 && notes[p - 1].slot == notes[p].slot) p--;      // 앞 칸의 첫 타격
             double x = (notes[i].t - notes[p].t) / S; int r = (int)Math.Round(x);
             if (r < 2 || r > 1 + RestShortMax || Math.Abs(x - r) > 0.08) return false;
-            if (RestShortSingle && (p != i - 1 || (i + 1 < notes.Count && notes[i + 1].slot == notes[i].slot))) return false;   // 낱개끼리 번갈아 치던 흐름에서만
+            if (RestUnit) { int e9 = i; while (e9 + 1 < notes.Count && notes[e9 + 1].slot == notes[i].slot) e9++; if (i - p > RestUnitMax || e9 - i + 1 > RestUnitMax) return false; }
+            else if (RestShortSingle && (p != i - 1 || (i + 1 < notes.Count && notes[i + 1].slot == notes[i].slot))) return false;   // 낱개끼리 번갈아 치던 흐름에서만
             if (RestShortGap > 0 && notes[i].t - notes[i - 1].t >= RestShortGap * sOne) return false;                              // 1키 한계를 조금 넘는 쉼만
             // 쉬기 조금 전까지는 빠르게 치고 있었다(느린 1키 구간 한가운데가 아님): 앞의 간격 RestShortBack 개 안에 1키 한계보다 빠른 간격이 있어야 한다.
             // 바로 앞 간격만 보면 "낱개 · 쉼 · 낱개 · 쉼 · 두 타"처럼 쉼이 연달아 나오는 리듬에서 둘째 쉼부터 박이 끊긴다.
             bool fast = false;
             for (int q = p, c = 0; q > 0 && c < RestShortBack; q--, c++) if (notes[q].t - notes[q - 1].t < sOne * 0.999) { fast = true; break; }
             if (!fast) return false;
+            if (RestUnit)
+            {
+                int c = 1, cur = p; double lim = RestShortGap > 0 ? RestShortGap * sOne : 2.5 * S;
+                while (cur > 0 && c < RestShortPrev)
+                {
+                    int pp = cur - 1; while (pp > 0 && notes[pp - 1].slot == notes[pp].slot) pp--;
+                    double g = notes[cur].t - notes[pp].t;
+                    if (g < sOne * 0.999 || (Math.Abs(g / S - 2) <= 0.16 && g < lim)) c++; else break;
+                    cur = pp;
+                }
+                if (c < RestShortPrev) return false;
+                c = 1; cur = i;
+                while (RestShortNext > 0 && c < RestShortNext)
+                {
+                    int nx = cur + 1; while (nx < notes.Count && notes[nx].slot == notes[cur].slot) nx++;
+                    if (nx >= notes.Count || notes[nx].t - notes[cur].t >= sOne * 0.999) break;
+                    c++; cur = nx;
+                }
+                if (RestShortNext > 0 && c >= RestShortNext) return false;
+                return true;
+            }
             if (RestShortPrev > 1)
             {
                 int c = 1; double lim = RestShortGap > 0 ? RestShortGap * sOne : 2.5 * S;
