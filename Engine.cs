@@ -32,6 +32,8 @@ namespace FingerLab
         public double release = double.NaN;
         public int tile;      // 타일 번호
         public double beat;   // 이 타격 시점의 직선 타일 한 박 길이(초)
+        public double dir = double.NaN;   // 앞 타일에서 이 타일로 가는 방향(도, 0 = 오른쪽, 90 = 위). 모르면 NaN
+        public double pause;              // 이 타일에 걸린 쉼(박 수). 없으면 0
         public int slot;      // 박자 칸 번호(짝수 = 주손)
         public bool mainHand;
         public ushort vk;
