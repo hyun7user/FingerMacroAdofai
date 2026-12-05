@@ -103,6 +103,7 @@ namespace FingerLab
             settings.auto = false;   // 게임을 켤 때는 항상 꺼진 상태로 시작
             Clock.Calibrate();
             LoadPins();
+            if (Native.IsMac) modEntry.Logger.Log("맥 키 번호: " + Mac.Resolve());
             if (Native.IsMac) modEntry.Logger.Log("맥: SkyHook 키 이벤트로 입력합니다 (게임 설정에서 비동기 입력이 켜져 있어야 함). 점검: " + Mac.SelfCheck());
             modEntry.OnToggle = OnToggle;
             modEntry.OnUpdate = OnUpdate;
@@ -144,6 +145,7 @@ namespace FingerLab
         // ---------- 매 프레임 ----------
         private static void OnUpdate(UnityModManager.ModEntry e, float dt)
         {
+            JipperFix.TryApply(e);
             if (!enabled) return;
             try
             {

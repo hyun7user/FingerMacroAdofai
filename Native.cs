@@ -137,7 +137,7 @@ namespace FingerLab
         }
 
         /// <summary>맥에서 보낼 수 있는 키인지.</summary>
-        public static bool Supports(ushort vk) => Keys.ContainsKey(vk);
+        public static bool Supports(ushort vk) => (resolved ?? Keys).ContainsKey(vk);
 
         /// <summary>이벤트를 만들기만 해서 값이 제대로 읽히는지 적는다(발생시키지 않음).</summary>
         public static string SelfCheck()
@@ -146,9 +146,30 @@ namespace FingerLab
             return $"{ev.Label}({ev.Key}) {ev.Type}, 시각차 {(ev.GetTimeInTicks() - Clock.Now) / 10000.0:0.0}ms";
         }
 
+        // 실제 키 번호는 SkyHook 네이티브에 물어본다(키 이름 → 그 플랫폼의 키 번호). 못 물어보면 위 HID 표를 쓴다.
+        private static Dictionary<ushort, KeyValuePair<SkyHook.KeyLabel, ushort>> resolved;
+        public static string Resolve()
+        {
+            var r = new Dictionary<ushort, KeyValuePair<SkyHook.KeyLabel, ushort>>();
+            var diff = new List<string>();
+            foreach (var kv in Keys)
+            {
+                ushort code = kv.Value.Value;
+                try
+                {
+                    ushort n = SkyHook.SkyHookKeyMapper.KeyLabelToNativeKeyCode(kv.Value.Key);
+                    if (n != ushort.MaxValue && n != code) { diff.Add($"{kv.Value.Key} {code}->{n}"); code = n; }
+                }
+                catch (Exception e) { return "네이티브 키 번호 조회 실패: " + e.GetType().Name; }
+                r[kv.Key] = new KeyValuePair<SkyHook.KeyLabel, ushort>(kv.Value.Key, code);
+            }
+            resolved = r;
+            return diff.Count == 0 ? "키 번호 표 일치" : "네이티브 키 번호로 바꿈: " + string.Join(", ", diff);
+        }
+
         private static SkyHook.SkyHookEvent Make(ushort vk, bool up, out bool ok)
         {
-            ok = Keys.TryGetValue(vk, out var k);
+            ok = (resolved ?? Keys).TryGetValue(vk, out var k);
             long ticks = Clock.Now - EpochTicks;
             var raw = new RawEvent
             {
