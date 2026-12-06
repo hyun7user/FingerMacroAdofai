@@ -6,11 +6,13 @@ using System.Runtime.InteropServices;
 namespace FingerLab
 {
     /// <summary>실제 키보드 입력과 키 이름 표. 윈도우는 SendInput, 맥은 SkyHook 키 이벤트를 직접 발생시킨다.
-    /// 키는 어디서나 윈도우 가상 키 코드(VK)로 다루고, 맥에서는 보낼 때만 맥 키 코드로 바꾼다.</summary>
+    /// 키는 어디서나 윈도우 가상 키 코드(VK)로 다루고, 맥에서는 보낼 때만 맥 키 코드로 바꾼다.
+    /// 보기 전용 빌드(VIEWONLY)에는 키 입력 코드가 아예 없다.</summary>
     internal static class Native
     {
         public static readonly bool IsMac = Environment.OSVersion.Platform == PlatformID.Unix || Environment.OSVersion.Platform == PlatformID.MacOSX;
 
+#if !VIEWONLY
         [StructLayout(LayoutKind.Sequential)]
         private struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
 
@@ -54,6 +56,7 @@ namespace FingerLab
             arr[0].u.ki.dwFlags = (up ? 2u : 0u) | (IsExtended(vk) ? 1u : 0u);
             SendInput(1, arr, InputSize);
         }
+#endif
 
         private static readonly Dictionary<string, ushort> Names = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase)
         {
@@ -67,6 +70,24 @@ namespace FingerLab
             {";", 0xBA}, {"=", 0xBB}, {"-", 0xBD}, {".", 0xBE}, {"/", 0xBF}, {"`", 0xC0},
             {"[", 0xDB}, {"\\", 0xDC}, {"]", 0xDD}, {"'", 0xDE},
         };
+
+        private static Dictionary<ushort, string> vkNames;
+
+        /// <summary>가상 키 코드 → 설정에 적는 키 이름(ParseKeys 의 반대). 표에 없는 키는 "vk:코드".</summary>
+        public static string KeyName(ushort vk)
+        {
+            if (vkNames == null)
+            {
+                var d = new Dictionary<ushort, string>();
+                foreach (var kv in Names) if (!d.ContainsKey(kv.Value)) d[kv.Value] = kv.Key;
+                vkNames = d;
+            }
+            if (vkNames.TryGetValue(vk, out var n)) return n;
+            if (vk == 0xBC) return "Comma";
+            if ((vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5A)) return ((char)vk).ToString();
+            if (vk >= 0x70 && vk <= 0x87) return "F" + (vk - 0x6F);
+            return "vk:" + vk;
+        }
 
         /// <summary>"Num9,Num/,=,PgDn" 같은 목록을 가상 키 코드로 바꾼다. 쉼표 자체는 "Comma"로 적는다.</summary>
         public static List<ushort> ParseKeys(string text, List<string> bad)
@@ -90,6 +111,7 @@ namespace FingerLab
         }
     }
 
+#if !VIEWONLY
     /// <summary>맥용 키 입력. OS 가상 키(CGEventPost)는 같은 프로세스의 SkyHook 이벤트 탭에 잡히지 않아서,
     /// 게임 입력 훅인 SkyHook의 키 이벤트(SkyHookManager.KeyUpdated)를 진짜 키와 같은 형식으로 직접 발생시킨다.
     /// 게임 판정(비동기 입력)과 키뷰어가 모두 이 이벤트를 받는다. 비동기 입력이 꺼져 있으면 게임이 받지 않는다.</summary>
@@ -189,6 +211,7 @@ namespace FingerLab
             SkyHook.SkyHookManager.KeyUpdated.Invoke(ev);
         }
     }
+#endif
 
     /// <summary>게임이 쓰는 DateTime.Now 눈금에 맞춘 고해상도 시계(100ns 단위).</summary>
     internal static class Clock

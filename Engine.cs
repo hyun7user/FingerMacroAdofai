@@ -40,14 +40,23 @@ namespace FingerLab
         public double down, up;
     }
 
-    /// <summary>정해진 시각에 키를 누르고 떼는 전용 스레드.</summary>
+    /// <summary>정해진 시각에 키를 누르고 떼는 전용 스레드.
+    /// 보기 전용(viewOnly)이면 키를 보내지 않는다: schedule 은 화면 타법 표용으로만 쓴다.
+    /// 보기 전용 빌드(VIEWONLY)에는 스레드와 키 보내는 코드가 아예 없다.</summary>
     internal static class Engine
     {
         public static volatile Schedule schedule;
         public static long zeroTick;          // 곡 위치 0에 해당하는 시계 값 (매 프레임 갱신)
         public static volatile int sent;
-        public static volatile int dropped;            // 80ms 넘게 늦어서 버린 누름 수
-        public static long firstRem = long.MinValue;   // 첫 타격을 처음 볼 때 남은 시간(100ns, 진단용)
+        public static volatile int dropped;   // 80ms 넘게 늦어서 버린 누름 수
+#if VIEWONLY
+        public const bool viewOnly = true;
+
+        public static void Start() { }
+        public static void Shutdown() { schedule = null; }
+        public static void Stop() { schedule = null; }
+#else
+        public static volatile bool viewOnly; // 보기 전용: 키를 보내지 않음
 
         private static Thread thread;
         private static volatile bool alive;
@@ -87,11 +96,10 @@ namespace FingerLab
                 while (alive)
                 {
                     var sch = schedule;
-                    if (sch == null || sch.idx >= sch.ev.Length) { Thread.Sleep(2); continue; }
+                    if (sch == null || viewOnly || sch.idx >= sch.ev.Length) { Thread.Sleep(2); continue; }
                     var ev = sch.ev[sch.idx];
                     long target = Interlocked.Read(ref zeroTick) + (long)(ev.t * 1e7);
                     long rem = target - Clock.Now;
-                    if (sch.idx == 0 && Interlocked.Read(ref firstRem) == long.MinValue) Interlocked.Exchange(ref firstRem, rem);
                     if (rem > 30000) { Thread.Sleep(1); continue; }   // 3ms 넘게 남으면 쉼
                     if (rem > 0) continue;                              // 마지막 구간은 바쁜 대기
                     lock (gate)
@@ -112,5 +120,6 @@ namespace FingerLab
             }
             finally { Native.timeEndPeriod(1); }
         }
+#endif
     }
 }

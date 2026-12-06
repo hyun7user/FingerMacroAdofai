@@ -15,6 +15,13 @@
     <UmmDll Condition="'$(OS)' == 'Windows_NT'">$(Managed)\UnityModManager\UnityModManager.dll</UmmDll>
     <UmmDll Condition="'$(OS)' != 'Windows_NT'">$(GameDir)/UMM/Core/UnityModManager.dll</UmmDll>
     <NoWarn>MSB3277;CS1701;CS1702</NoWarn>
+    <Configurations>Debug;Release;ViewOnly</Configurations>
+  </PropertyGroup>
+  <!-- 보기 전용 빌드(공개 배포용): dotnet build -c ViewOnly → bin/ViewOnly/net48/FingerMacro.dll
+       VIEWONLY 상수로 키를 보내는 코드(SendInput·키 보내는 스레드)가 아예 빠지고, 보기 전용이 항상 켜진다. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'ViewOnly'">
+    <DefineConstants>$(DefineConstants);VIEWONLY</DefineConstants>
+    <Optimize>true</Optimize>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />

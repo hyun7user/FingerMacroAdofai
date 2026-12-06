@@ -46,6 +46,10 @@ namespace FingerLab
         public int restMode = 2;             // 쉰 뒤 손: 0 = 주손부터(기존), 1 = 박 유지(한 칸 쉰 엇박은 부손이 이어 침 + 수평 타일이 정박인 구간은 박 격자에 맞춰 손을 고정),
                                              //           2 = 박 엔진(1 에 더해, 주손 판별 엔진(Beat.cs)이 확신하는 칸은 정박 = 주손으로 맞춘다)
         [System.Xml.Serialization.XmlIgnore] public string handPins = "";        // 손 지정 목록: "8591R 8695L" (타일 번호 + R/L)
+        public bool viewOnly = false;        // 보기 전용: 키를 보내지 않고 화면 타법 표와 기록 파일(last_keys.csv 등)만 만든다 (보기 전용 빌드는 항상 켜짐)
+        public bool beatAuto = true;         // 개박 구간 자동 적용: 자동으로 찾은 후보 구간을 한 박 = 한 손으로 끊는다(끄면 후보만 보여 줌)
+        public bool pitchKeep = true;        // 피치를 바꿔도 100% 때의 타법 그대로: 100% 기준으로 짠 뒤 시간만 피치만큼 늘린다(끄면 느려진 속도에 맞춰 새로 짬)
+        public bool recordInput = false;     // 실제 입력 기록: 레벨을 치는 동안 누른 키의 누름·뗌 시각을 last_input.csv 에 저장
 
         public override void Save(UnityModManager.ModEntry modEntry) => Save(this, modEntry);
     }
@@ -55,6 +59,13 @@ namespace FingerLab
         public static Settings settings;
         private static UnityModManager.ModEntry mod;
         private static bool enabled;
+
+        /// <summary>보기 전용(키를 보내지 않음). 보기 전용 빌드(dotnet build -c ViewOnly)는 설정과 상관없이 항상 참.</summary>
+#if VIEWONLY
+        internal static bool ViewOnly => true;
+#else
+        internal static bool ViewOnly => settings.viewOnly;
+#endif
 
         // 동기화
         private static long ownOffset; private static bool ownInit;
@@ -71,6 +82,12 @@ namespace FingerLab
         // 셋잇단 구간 지정도 맵마다 따로 둔다. Mods/FingerMacro/tri.txt, 같은 형식("타일수<탭>목록").
         private static readonly Dictionary<int, string> triMap = new Dictionary<int, string>();
         private static string TriPath => Path.Combine(mod.Path, "tri.txt");
+        // 자동으로 찾은 개박 구간 후보(점검 목록과 설정 화면에 보여 준다)
+        private static string BeatAutoText()
+        {
+            var f = Planner.BeatAutoFound;
+            return "\n[개박 구간 후보(박 안의 굴림이 박마다 달라 칸이 흔들린 곳)] " + (f == null ? 0 : f.Count) + "곳\n" + (f != null && f.Count > 0 ? "  " + string.Join(" ", f.ToArray()) + "\n  설정의 개박 구간 자동 적용이 켜져 있으면 이 구간들을 한 박 = 한 손으로 끊습니다. 구간 지정 줄에 자동 / 끔 이라고 적으면 이 맵만 따로 켜고 끕니다.\n" : "");
+        }
         private static void LoadMapFile(string path, Dictionary<int, string> map)
         {
             map.Clear();
@@ -103,10 +120,19 @@ namespace FingerLab
             mod = modEntry;
             settings = UnityModManager.ModSettings.Load<Settings>(modEntry);
             settings.auto = false;   // 게임을 켤 때는 항상 꺼진 상태로 시작
+            settings.recordInput = false; settings.handMode = 1; settings.rollRelease = true;
+            settings.driftMs = 0; settings.maxErrMs = 0;   // 흔들림 설정은 "흔들림(ms)" 하나만 남겼다(사용자 결정 2026-12-07). 흐름 흔들림·오차 한계는 쓰지 않는다
+#if !VIEWONLY
+            // 화면에서 뺀 항목: 보기 전용·실제 입력 기록은 쓰지 않고, 손 배정은 항상 새 방식이다(사용자 결정 2026-12-07).
+            settings.viewOnly = false;
+            Engine.viewOnly = settings.viewOnly;
+#endif
             Clock.Calibrate();
             LoadPins();
+#if !VIEWONLY
             if (Native.IsMac) modEntry.Logger.Log("맥 키 번호: " + Mac.Resolve());
             if (Native.IsMac) modEntry.Logger.Log("맥: SkyHook 키 이벤트로 입력합니다 (게임 설정에서 비동기 입력이 켜져 있어야 함). 점검: " + Mac.SelfCheck());
+#endif
             modEntry.OnToggle = OnToggle;
             modEntry.OnUpdate = OnUpdate;
             modEntry.OnGUI = OnGUI;
@@ -142,6 +168,7 @@ namespace FingerLab
             const long Q = 15L * 60 * 10000000;
             long d = t - Clock.Now;
             domainShift = (long)Math.Round((double)d / Q) * Q;
+            if (InputRec.Active) { try { InputRec.Sky(ev, t - domainShift); } catch { } }
         }
 
         // ---------- 매 프레임 ----------
@@ -158,18 +185,33 @@ namespace FingerLab
                 States st = inLevel ? c.state : States.None;
                 bool playing = inLevel && (st == States.PlayerControl || st == States.Countdown);
 
-                if (playing && settings.auto)
+                if (playing && (settings.auto || settings.recordInput))
                 {
                     var cd = scrConductor.instance;
                     var lm = scrLevelMaker.instance;
                     double pitch = cd.song.pitch;
                     if (pitch <= 0) pitch = 1;
                     UpdateSync(cd, pitch);
-                    var sch = Engine.schedule;
-                    if (sch == null || sch.level != (object)lm || sch.floorCount != lm.listFloors.Count || Math.Abs(sch.pitch - pitch) > 1e-6)
-                        BuildSchedule(c, lm, pitch);
+                    if (settings.auto)
+                    {
+                        var sch = Engine.schedule;
+                        if (sch == null || sch.level != (object)lm || sch.floorCount != lm.listFloors.Count || Math.Abs(sch.pitch - pitch) > 1e-6)
+                            BuildSchedule(c, lm, pitch);
+                    }
+                    else if (Engine.schedule != null) Engine.Stop();
+                    if (settings.recordInput)
+                    {
+                        try   // 입력 기록이 잘못돼도 타법 표·자동 연주는 그대로 돈다
+                        {
+                            double nowMs = InputRec.NowMs();
+                            if (InputRec.JumpedBack(nowMs)) WriteInput();   // 처음부터 다시 시작: 앞 시도를 먼저 저장
+                            InputRec.Frame(lm, pitch, nowMs);
+                        }
+                        catch (Exception ex) { LogOnce("입력 기록 오류: " + ex); }
+                    }
                 }
                 else if (Engine.schedule != null) Engine.Stop();
+                if (InputRec.Active && !(playing && settings.recordInput)) WriteInput();   // 죽음·클리어·일시정지·레벨 나감
 
                 if (sumSch != null && (Engine.schedule != sumSch || sumSch.idx >= sumSch.ev.Length))
                 {
@@ -205,8 +247,73 @@ namespace FingerLab
                 off = ownOffset;
             }
             double zeroSec = cd.dspTimeSong + cd.addoffset / pitch + scrConductor.calibration_i;
-            long zero = (long)(zeroSec * 1e7) + off + (long)(settings.offsetMs * 10000);
+            long zeroBase = (long)(zeroSec * 1e7) + off;
+            long zero = zeroBase + (long)(settings.offsetMs * 10000);
             Interlocked.Exchange(ref Engine.zeroTick, zero);
+            Interlocked.Exchange(ref InputRec.zeroBase, zeroBase);   // 실제 입력 기록은 전체 오프셋 설정을 빼고 잰다
+        }
+
+        private static float lastRecLog = -100f;
+        private static void LogOnce(string msg)
+        {
+            if (Time.unscaledTime - lastRecLog < 5f) return;
+            lastRecLog = Time.unscaledTime;
+            mod.Logger.Log(msg);
+        }
+
+        /// <summary>last_keys.csv·last_input.csv 머리에 적을 곡 정보와 키 배치.</summary>
+        private static KeyLog.Meta LogMeta(int floors, int start, double pitch)
+        {
+            var top = new string[8]; var bot = new string[8];
+            ReadLayout(top, bot);
+            return new KeyLog.Meta { floors = floors, start = start, pitch = pitch, rightMain = settings.rightMain, viewOnly = ViewOnly, song = SongName(), top = top, bot = bot };
+        }
+
+        private static string SongName()
+        {
+            try
+            {
+                var ld = scnGame.instance != null ? scnGame.instance.levelData : null;
+                if (ld != null)
+                {
+                    string a = ld.artist ?? "", s = ld.song ?? "";
+                    string r = System.Text.RegularExpressions.Regex.Replace(a.Length > 0 && s.Length > 0 ? a + " - " + s : a + s, "<[^>]*>", "");
+                    // 제목이 <...> 꼴이면 태그로 보고 통째로 지워져 작곡가만 남는다: 지우기 전 원문과 레벨 파일 이름도 같이 적는다.
+                    string raw = a.Length > 0 && s.Length > 0 ? a + " - " + s : a + s;
+                    if (raw != r) r += " | 원문: " + raw;
+                    try { if (!string.IsNullOrEmpty(ld.author)) r += " | 제작: " + System.Text.RegularExpressions.Regex.Replace(ld.author, "<[^>]*>", ""); } catch { }
+                    try
+                    {
+                        // 게임 판에 따라 이름이 달라 리플렉션으로 읽는다(없으면 건너뜀).
+                        var g = scnGame.instance; var tp = g.GetType(); object lp = null;
+                        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                        var fi = tp.GetField("levelPath", bf); if (fi != null) lp = fi.GetValue(g);
+                        if (lp == null) { var pi = tp.GetProperty("levelPath", bf); if (pi != null) lp = pi.GetValue(g, null); }
+                        string ps = lp as string;
+                        if (!string.IsNullOrEmpty(ps))
+                        {
+                            string dir = Path.GetFileName(Path.GetDirectoryName(ps) ?? "");
+                            r += " | 파일: " + (dir.Length > 0 ? dir + "/" : "") + Path.GetFileName(ps);
+                        }
+                    }
+                    catch { }
+                    if (r.Trim().Length > 0) return r;
+                }
+            }
+            catch { }
+            try { if (!string.IsNullOrEmpty(GCS.internalLevelName)) return GCS.internalLevelName; } catch { }
+            return "";
+        }
+
+        /// <summary>실제 입력 기록을 끝내고 Mods/FingerMacro/last_input.csv 에 쓴다(메인 스레드는 목록 복사만, 글자 조립·쓰기는 백그라운드).</summary>
+        private static void WriteInput()
+        {
+            try
+            {
+                var job = InputRec.Finish(LogMeta(0, 0, 1));
+                if (job != null) KeyLog.WriteLater(Path.Combine(mod.Path, "last_input.csv"), job);
+            }
+            catch (Exception ex) { LogOnce("입력 기록 저장 오류: " + ex.Message); }
         }
 
         private static bool AngNear(double a, double b)
@@ -219,6 +326,8 @@ namespace FingerLab
         {
             Engine.Stop();
             Clock.Calibrate();
+            double realPitch = pitch;
+            if (settings.pitchKeep) pitch = 1;      // 100% 기준으로 짜고, 다 짠 뒤에 시간만 실제 피치로 바꾼다(아래)
             var floors = lm.listFloors;
             double baseBpm = scrConductor.instance.bpm;
             int start = c.currFloor != null ? c.currFloor.seqID : 0;
@@ -275,12 +384,15 @@ namespace FingerLab
             var plan = new StringBuilder();
             Planner.OptTriBeat = settings.triMode != 2; Planner.OptTriBeatKeep = settings.triMode == 0; Planner.OptTriAccent = settings.triMode == 0;
             { string triTxt; Planner.TriRanges = triMap.TryGetValue(curFloors, out triTxt) ? triTxt : ""; }
+            Planner.OptBeatAutoApply = settings.beatAuto;
             Planner.RepGuard = Math.Max(0, settings.repGuardMs) / 1000.0;
             Planner.RestUnit = settings.restMode >= 1; Planner.OptDirBeat = settings.restMode >= 1; Planner.OptBeatEng = settings.restMode == 2;
             var sch = Planner.Build(notes, settings, pitch, plan);
             try
             {
                 File.WriteAllText(Path.Combine(mod.Path, "last_plan.txt"), plan.ToString(), new UTF8Encoding(false));
+                // 평가 엔진: 다 짠 타법에서 한번 볼 만한 자리를 적어 둔다(배정은 바꾸지 않음).
+                try { File.WriteAllText(Path.Combine(mod.Path, "last_check.txt"), PlanEval.Check(notes, settings.oneKeyBpm > 0 ? 60.0 / settings.oneKeyBpm : double.MaxValue, settings.rightMain) + BeatAutoText(), new UTF8Encoding(false)); } catch { }
                 var nb = new StringBuilder();
                 // 오프라인에서 똑같이 다시 돌려 볼 수 있게 반올림 없이 적는다 (홀드 여부·떼는 시각 포함).
                 nb.AppendLine("tile,time_ms,beat_ms,hold,release_ms,dir,pause");
@@ -292,6 +404,25 @@ namespace FingerLab
                       .Append(',').Append(double.IsNaN(n.dir) ? "" : n.dir.ToString("0.##", CultureInfo.InvariantCulture))
                       .Append(',').AppendLine(n.pause > 0 ? n.pause.ToString("0.####", CultureInfo.InvariantCulture) : "");
                 File.WriteAllText(Path.Combine(mod.Path, "last_notes.csv"), nb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+            // 피치 따라가기: 100% 기준으로 짠 타법의 시간을 실제 피치로 바꾼다(50% 면 전부 2배로 늘어남). 키 배정은 100% 때와 똑같다.
+            // 전체 오프셋은 곡 위치 0 쪽에 따로 더하므로 여기서 늘어나지 않는다. last_notes.csv 는 위에서 100% 기준 시간으로 이미 적었다(다시 돌려 볼 때 같은 결과가 나오게).
+            if (Math.Abs(realPitch - pitch) > 1e-9)
+            {
+                double k = pitch / realPitch;
+                foreach (var n in notes) { n.t *= k; n.beat *= k; if (!double.IsNaN(n.release)) n.release *= k; n.down *= k; n.up *= k; }
+                if (sch.ev != null) for (int q = 0; q < sch.ev.Length; q++) sch.ev[q].t *= k;
+                if (sch.rowT != null) for (int q = 0; q < sch.rowT.Length; q++) sch.rowT[q] *= k;
+                pitch = realPitch; sch.pitch = realPitch;
+            }
+            // 키 타이밍 기록: 짠 타법 전체(어느 키를 언제 누르고 뗄지). KeyViewer/viewer.html 로 불러 레이닝으로 본다.
+            // 시각은 계획 값(Note.down/up) 그대로라 렉과 상관없다. 메인 스레드에서는 값만 복사하고, 글자 조립·파일 쓰기는 백그라운드에서.
+            try
+            {
+                var meta = LogMeta(floors.Count, start, pitch);
+                var rows = KeyLog.Snapshot(notes, meta.rightMain);
+                KeyLog.WriteLater(Path.Combine(mod.Path, "last_keys.csv"), () => KeyLog.PlanCsv(rows, meta));
             }
             catch { }
             sch.level = lm;
@@ -460,7 +591,7 @@ namespace FingerLab
         }
 
         /// <summary>유니티 키 코드를 설정에 적는 키 이름으로 바꾼다. 모르는 키는 null.</summary>
-        private static string KeyToken(KeyCode k)
+        internal static string KeyToken(KeyCode k)
         {
             if (k >= KeyCode.A && k <= KeyCode.Z) return ((char)('A' + (k - KeyCode.A))).ToString();
             if (k >= KeyCode.Alpha0 && k <= KeyCode.Alpha9) return ((char)('0' + (k - KeyCode.Alpha0))).ToString();
@@ -556,18 +687,23 @@ namespace FingerLab
         private static readonly Dictionary<string, string> numBuf = new Dictionary<string, string>();
 
         private static readonly string[] TriModeNames = { "자동", "셋잇단 3키", "셋잇단 4키" };
-        private static readonly string[] RestModeNames = { "주손부터", "박 유지", "박 엔진" };
+        private static readonly string[] RestModeNames = { "자동", "박 유지", "주손부터" };   // 화면 순서(왼쪽부터). 저장 값은 2·1·0 그대로다
 
         private static void OnGUI(UnityModManager.ModEntry e)
         {
+#if VIEWONLY
+            bool a = GUILayout.Toggle(settings.auto, " 타법 보기 (F9)");
+            if (a != settings.auto) { settings.auto = a; if (!a) Engine.Stop(); }
+            GUILayout.Label("보기 전용 빌드: 키를 보내지 않습니다. 켜 두면 레벨을 시작할 때 타법을 짜서 화면 타법 표와 last_keys.csv 만 만듭니다.");
+#else
             bool a = GUILayout.Toggle(settings.auto, " 매크로 (F9)");
             if (a != settings.auto) { settings.auto = a; if (!a) Engine.Stop(); }
+#endif
             settings.overlay = GUILayout.Toggle(settings.overlay, " 화면에 타법 표 (끌어서 이동, 오른쪽 아래 모서리로 크기 조절)");
             GUILayout.BeginHorizontal();
             settings.ovSize = Num("타법 표 크기(%)", settings.ovSize, "40 ~ 300");
             if (GUILayout.Button("위치·크기 처음으로", GUILayout.Width(170))) { settings.ovX = settings.ovY = -1f; settings.ovSize = 100f; }
             GUILayout.EndHorizontal();
-            settings.rollRelease = GUILayout.Toggle(settings.rollRelease, " 굴린 키는 같이 떼기 (아랫줄 키는 둘씩)");
 
             GUILayout.Space(8);
             settings.rightMain = GUILayout.Toggle(settings.rightMain, " 주손(정박) = 오른손");
@@ -606,11 +742,12 @@ namespace FingerLab
             GUILayout.EndHorizontal();
             GUILayout.BeginHorizontal();
             GUILayout.Label("쉰 뒤 손", GUILayout.Width(230));
-            settings.restMode = GUILayout.Toolbar(Mathf.Clamp(settings.restMode, 0, 2), RestModeNames, GUILayout.Width(330));
-            GUILayout.Label(settings.restMode == 0 ? "쉬고 나면 주손부터" : settings.restMode == 1 ? "한 칸 쉰 엇박은 부손이 이어 침, 수평 타일이 정박인 구간은 정박 = 주손" : "박 유지 + 박 판별 엔진: 동타·긴 쉼·가속 타일·쉬는 타일을 근거로 정박을 찾아 주손에 맞춤");
+            settings.restMode = 2 - GUILayout.Toolbar(2 - Mathf.Clamp(settings.restMode, 0, 2), RestModeNames, GUILayout.Width(330));
+            GUILayout.Label(settings.restMode == 0 ? "쉬고 나면 주손부터" : settings.restMode == 1 ? "한 칸 쉰 엇박은 부손이 이어 침, 수평 타일이 정박인 구간은 정박 = 주손" : "자동(박 유지 + 박 판별 엔진): 동타·긴 쉼·가속 타일·쉬는 타일을 근거로 정박을 찾아 주손에 맞춤");
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
-            settings.handMode = GUILayout.Toggle(settings.handMode == 1, " 새 손 배정 방식 (끄면 예전 방식)") ? 1 : 0;
+            settings.pitchKeep = GUILayout.Toggle(settings.pitchKeep, " 피치를 바꿔도 100% 때의 타법 그대로 (50% 면 같은 키 배정을 2배 느리게. 끄면 느려진 속도에 맞춰 새로 짬)");
+            settings.beatAuto = GUILayout.Toggle(settings.beatAuto, " 개박 구간 자동 적용 (박 안의 굴림이 박마다 다른 구간을 찾아 한 박 = 한 손으로 끊음. 끄면 후보만 보여 줌)");
             if (curFloors > 0)
             {
                 string cur; if (!pinMap.TryGetValue(curFloors, out cur)) cur = "";
@@ -621,24 +758,22 @@ namespace FingerLab
                 GUILayout.Label(badPins.Count > 0 ? "<color=#ff6060>읽지 못한 항목: " + string.Join(" ", badPins) + "</color>  (예: 8591R 8695L)"
                     : "타일 번호 + R/L, 띄어서 적기. 예: 8591R 8695L — 지정 " + nPins + "개");
             }
-            else GUILayout.Label("손 지정·셋잇단 구간 지정은 맵을 한 번 시작한 뒤에 적을 수 있습니다 (맵마다 따로 저장).");
+            else GUILayout.Label("손 지정·구간 지정은 맵을 한 번 시작한 뒤에 적을 수 있습니다 (맵마다 따로 저장).");
             if (curFloors > 0)
             {
                 string curT; if (!triMap.TryGetValue(curFloors, out curT)) curT = "";
-                string editedT = KeyRow("셋잇단 구간 지정 (지금 맵)", curT);
+                string editedT = KeyRow("구간 지정 (지금 맵)", curT);
                 if (editedT != curT) triMap[curFloors] = editedT;
                 var badT = new List<string>();
                 int nT = Planner.ParseTriRanges(editedT, badT).Count;
-                GUILayout.Label(badT.Count > 0 ? "<color=#ff6060>읽지 못한 항목: " + string.Join(" ", badT) + "</color>  (예: 1570-1627:4 68-116:3)"
-                    : "타일 범위 + :3(셋잇단) 또는 :4(4키), 띄어서 적기. 예: 1570-1627:4 68-116:3 — 지정 " + nT + "개. 위의 자동/3키/4키보다 우선");
+                GUILayout.Label(badT.Count > 0 ? "<color=#ff6060>읽지 못한 항목: " + string.Join(" ", badT) + "</color>  (예: 1570-1627:4 68-116:3 1551-2201:박)"
+                    : (Planner.BeatAutoFound != null && Planner.BeatAutoFound.Count > 0 ? "<color=#80c0ff>개박 구간 후보: " + string.Join(" ", Planner.BeatAutoFound.ToArray()) + "</color>  (위의 개박 구간 자동 적용이 켜져 있으면 적용됨. 이 맵만 따로: 자동 / 끔)\n" : "") + "타일 범위 + :3(셋잇단) · :4(4키) · :박(한 박 = 한 손, 박마다 손 바꿈), 띄어서 적기. 예: 1570-1627:4 1551-2201:박 — 지정 " + nT + "개. 위의 자동/3키/4키보다 우선");
             }
-            GUILayout.Label("타법 표 저장: Mods/FingerMacro/last_plan.txt");
+            GUILayout.Label("타법 표 저장: Mods/FingerMacro/last_plan.txt · 키 타이밍: last_keys.csv");
             settings.minRepeatMs = Num("같은 키 재입력 최소 간격(ms)", settings.minRepeatMs, "채터 차단 간격 이상");
             settings.offsetMs = Num("전체 오프셋(ms)", settings.offsetMs, "+ 늦게 / - 빠르게");
-            settings.jitterMs = Num("잔떨림(ms)", settings.jitterMs, "타격마다 흔들리는 정도");
-            settings.driftMs = Num("흐름 흔들림(ms)", settings.driftMs, "천천히 밀리고 당겨지는 정도");
+            settings.jitterMs = Num("흔들림(ms)", settings.jitterMs, "타격마다 누르는 시각이 이 범위 안에서 흔들림. 0 = 정확한 시각");
             settings.repGuardMs = Num("보호 지연(ms)", settings.repGuardMs, "재입력 간격이 딱 붙은 타격을 이만큼 늦춰 누름. 0 = 끔");
-            settings.maxErrMs = Num("오차 한계(ms)", settings.maxErrMs, "잔떨림 + 흐름 흔들림의 상한");
             settings.holdMs = Num("키 누르고 있는 시간(ms)", settings.holdMs, "빠른 구간에선 자동으로 짧아짐");
             GUILayout.Label("설정은 레벨을 다시 시작해야 적용됩니다.");
         }
