@@ -40,12 +40,22 @@ namespace FingerLab
         public double down, up;
     }
 
-    /// <summary>정해진 시각에 키를 누르고 떼는 전용 스레드.</summary>
+    /// <summary>정해진 시각에 키를 누르고 떼는 전용 스레드.
+    /// 보기 전용(viewOnly)이면 키를 보내지 않는다: schedule 은 화면 타법 표용으로만 쓴다.
+    /// 보기 전용 빌드(VIEWONLY)에는 스레드와 키 보내는 코드가 아예 없다.</summary>
     internal static class Engine
     {
         public static volatile Schedule schedule;
         public static long zeroTick;          // 곡 위치 0에 해당하는 시계 값 (매 프레임 갱신)
         public static volatile int sent;
+#if VIEWONLY
+        public const bool viewOnly = true;
+
+        public static void Start() { }
+        public static void Shutdown() { schedule = null; }
+        public static void Stop() { schedule = null; }
+#else
+        public static volatile bool viewOnly; // 보기 전용: 키를 보내지 않음
 
         private static Thread thread;
         private static volatile bool alive;
@@ -85,7 +95,7 @@ namespace FingerLab
                 while (alive)
                 {
                     var sch = schedule;
-                    if (sch == null || sch.idx >= sch.ev.Length) { Thread.Sleep(2); continue; }
+                    if (sch == null || viewOnly || sch.idx >= sch.ev.Length) { Thread.Sleep(2); continue; }
                     var ev = sch.ev[sch.idx];
                     long target = Interlocked.Read(ref zeroTick) + (long)(ev.t * 1e7);
                     long rem = target - Clock.Now;
@@ -108,5 +118,6 @@ namespace FingerLab
             }
             finally { Native.timeEndPeriod(1); }
         }
+#endif
     }
 }

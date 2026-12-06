@@ -2,7 +2,7 @@
   "Id": "FingerMacro",
   "DisplayName": "FingerMacro",
   "Author": "hyun",
-  "Version": "1.1.0",
+  "Version": "1.2.0",
   "AssemblyName": "FingerMacro.dll",
   "EntryMethod": "FingerLab.Main.Load"
 }

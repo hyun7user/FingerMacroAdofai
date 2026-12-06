@@ -5,9 +5,10 @@ using System.Runtime.InteropServices;
 
 namespace FingerLab
 {
-    /// <summary>실제 키보드 입력(SendInput)과 키 이름 표.</summary>
+    /// <summary>실제 키보드 입력(SendInput)과 키 이름 표. 보기 전용 빌드(VIEWONLY)에는 키 입력 코드가 아예 없다.</summary>
     internal static class Native
     {
+#if !VIEWONLY
         [StructLayout(LayoutKind.Sequential)]
         private struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
 
@@ -46,6 +47,7 @@ namespace FingerLab
             arr[0].u.ki.dwFlags = (up ? 2u : 0u) | (IsExtended(vk) ? 1u : 0u);
             SendInput(1, arr, InputSize);
         }
+#endif
 
         private static readonly Dictionary<string, ushort> Names = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase)
         {
@@ -59,6 +61,24 @@ namespace FingerLab
             {";", 0xBA}, {"=", 0xBB}, {"-", 0xBD}, {".", 0xBE}, {"/", 0xBF}, {"`", 0xC0},
             {"[", 0xDB}, {"\\", 0xDC}, {"]", 0xDD}, {"'", 0xDE},
         };
+
+        private static Dictionary<ushort, string> vkNames;
+
+        /// <summary>가상 키 코드 → 설정에 적는 키 이름(ParseKeys 의 반대). 표에 없는 키는 "vk:코드".</summary>
+        public static string KeyName(ushort vk)
+        {
+            if (vkNames == null)
+            {
+                var d = new Dictionary<ushort, string>();
+                foreach (var kv in Names) if (!d.ContainsKey(kv.Value)) d[kv.Value] = kv.Key;
+                vkNames = d;
+            }
+            if (vkNames.TryGetValue(vk, out var n)) return n;
+            if (vk == 0xBC) return "Comma";
+            if ((vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5A)) return ((char)vk).ToString();
+            if (vk >= 0x70 && vk <= 0x87) return "F" + (vk - 0x6F);
+            return "vk:" + vk;
+        }
 
         /// <summary>"Num9,Num/,=,PgDn" 같은 목록을 가상 키 코드로 바꾼다. 쉼표 자체는 "Comma"로 적는다.</summary>
         public static List<ushort> ParseKeys(string text, List<string> bad)
