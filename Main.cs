@@ -178,7 +178,7 @@ namespace FingerLab
         // ---------- 매 프레임 ----------
         private static void OnUpdate(UnityModManager.ModEntry e, float dt)
         {
-            JipperFix.TryApply(e);
+            if (Native.IsMac) JipperFix.TryApply(e);
             if (!enabled) return;
             try
             {
