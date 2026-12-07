@@ -177,7 +177,7 @@ namespace FingerLab
             return d;
         }
         public static bool OptUnsplit = true, OptSwing = true, OptChordBin = true, OptBigAlt = true, OptChordMin = true, OptDefer = true, OptWindow = true, OptBumpSoon = true, OptGrace = true, OptSwingFast = true, OptSwingBack = true, OptFit = true, OptRestMain = true, RestAny = true, OptSwing3 = true, OptSubAlt = false, OptTuplet = true, OptCapSplit = true, OptDrift = true, OptSwNew = true, OptTupS = true, OptSlowBack = true, OptOffPair = true, OptSextS = true, OptRunAnchor = true, OptGrid = true, OptOneOut = true, OptKeepBeat = true, OptLead = true, OptRunTail = true, OptTailKeep = true, OptRunFit = true, OptBackBeat = true, OptChordRun = true, OptWeakMode = true, OptFastMain = true, OptRollHold = true, OptBumpUndo = true; public static int BackMax = 200; public static bool OptCluster = true, OptClusterS = true, OptUnitS = true, OptHoldFree = true, OptMergeNeed = true, OptExcur = true, OptClusterDefer = false; public static double ClusterGap = 0.016, RepEps = 0.0005, HoldRelBlock = 0.03;
-        public static bool OptSingleCut = true; public static double SingleCutPrev = 0.95, SingleCutRoom = 0.92; public static int SingleCutMin = 4, SingleCutPc = 4; public static bool OptSnapFit = true; public static double SnapFitMax = 0.10, SnapFitMin = 0.12; public static int SnapFitK = 4; public static bool OptGraceSplit = true; public static double GraceGap = 0.02, GraceTol = 0.04; public static bool OptStrictGrid = true; public static bool OptSubKeep = true, OptBumpRep = true, BumpRepOne = false, OptGridBack = true, OptClusterEdge = true, OptBlade24 = true, OptTri3 = true, OptOneThumb5 = true, OptThumb2First = true; public static double ThumbHoldRatio = 0.70; public static bool OptStayFit = true, OptBumpAlt = false, OptCapDebt = true, OptRestGrid = true; public static int RestGridN = 6; public static bool RestGridSingle = false, OptAccFix = false, OptRestLead = true, OptGridLock = true; public static double GridLockTol = 0.25, GridLockBreak = 4.5, GridLockFrac = 0.6; public static int GridLockMin = 60, GridLockCount, GridLockMode = 1; public static double GridLockW = 0.45; public static int StayFitN = 6; public static double StayFitTol = 0.06; public static int Tri3Min = 3, Tri3Max = 15; public static int GridBackMax = 64, GridBackMin = 6; public static double ClusterDenseX = 0.85, ClusterDenseRatio = 2.2; public static bool OptBusyMerge = true; public static int BusyPrev = 2; public static double BusyStop = 0.18; public static bool OptThumbCluster = true, OptBlade6 = true; public static double ThumbClusterGap = 0.025, ThumbClusterRatio = 1.9, ThumbClusterAfter = 1.4, Blade6Slow = 1.5; public static double SingleCutNear = 0.67; public static int ClusterMin = 3; public static int FitMode = 7; public static double KeepTol = 0.05, SwingMax = 6; public static bool OptRunFitNext = true, OptTwoSlotFit = true, OptTailToEmpty = true, OptOffGridKeep = true, OptSingleCutGap = true, OptSwNearDt = true;
+        public static bool OptSingleCut = true; public static double SingleCutPrev = 0.95, SingleCutRoom = 0.92; public static int SingleCutMin = 4, SingleCutPc = 4; public static bool OptSnapFit = true; public static double SnapFitMax = 0.10, SnapFitMin = 0.12; public static int SnapFitK = 4; public static bool OptGraceSplit = true; public static double GraceGap = 0.02, GraceTol = 0.04; public static bool OptStrictGrid = true; public static bool OptSubKeep = true, OptBumpRep = true, BumpRepOne = false, OptGridBack = true, OptClusterEdge = true, OptBlade24 = true, OptTri3 = true, OptOneThumb5 = true, OptThumb2First = true; public static double ThumbHoldRatio = 0.70; public static bool OptStayFit = true, OptBumpAlt = false, OptCapDebt = true, OptRestGrid = true; public static int RestGridN = 6; public static bool RestGridSingle = false, OptAccFix = false, OptRestLead = true, OptGridLock = true; public static double GridLockTol = 0.25, GridLockBreak = 4.5, GridLockFrac = 0.6; public static int GridLockMin = 60, GridLockCount, GridLockMode = 1; public static double GridLockW = 0.45; public static int StayFitN = 6; public static double StayFitTol = 0.06; public static int Tri3Min = 3, Tri3Max = 15; public static int GridBackMax = 64, GridBackMin = 6; public static double ClusterDenseX = 0.85, ClusterDenseRatio = 2.2; public static bool OptBusyMerge = true; public static int BusyPrev = 2; public static double BusyStop = 0.18; public static bool OptThumbCluster = true, OptBlade6 = true; public static double ThumbClusterGap = 0.025, ThumbClusterRatio = 1.9, ThumbClusterAfter = 1.4, Blade6Slow = 1.5; public static double SingleCutNear = 0.67; public static int ClusterMin = 3; public static int FitMode = 7; public static double KeepTol = 0.05, SwingMax = 6; public static bool OptRunFitNext = true, OptTwoSlotFit = true, OptTailToEmpty = true, OptOffGridKeep = true, OptSingleCutGap = true, OptSwNearDt = true, OptSlowRun3 = true;
         private static bool[] tupSkipG;   // 묶음 번호 → 1+2 로 칠 3타 셋잇단에 속함
         private static double lastTupS;   // Target 이 본 5잇단·7잇단 뭉치의 길이(뭉치 하나 = 한 칸으로 볼 때의 칸 길이). 없으면 0
 
@@ -522,6 +522,21 @@ namespace FingerLab
             lastMode = mode; lastFine = mode;
             if (strict)
             {
+                // 느린 교대 연타(2키 한계 이상, 1키 한계 미만)가 같은 간격으로 3번 이상 바로 시작되는데, 지금 칸(curS)으로는 1.55~1.92칸(어중간한 엇박 연타 구간)이라
+                // 뒤쪽 8타 창에 섞인 짧은 간격 때문에 칸을 안 바꾸면 같은 손이 3~4번 연달아 치게 된다 → 이 연타 간격으로 칸을 바로 바꾼다.
+                if (OptSlowRun3 && curS > 0 && from + 3 < g.Count && (from == 0 || g[from] - g[from - 1] >= sMin * 0.999))
+                {
+                    double r1 = g[from + 1] - g[from], r2 = g[from + 2] - g[from + 1], r3 = g[from + 3] - g[from + 2];
+                    if (r1 >= sMin * 0.999 && r1 < sOne * 0.999
+                        && Math.Abs(Math.Log(r2 / r1)) < 0.05 && Math.Abs(Math.Log(r3 / r1)) < 0.05
+                        && r1 / curS > 1.55 && r1 / curS < 1.92)
+                    {
+                        double avgR = (r1 + r2 + r3) / 3.0;
+                        lastCommon = avgR; lastMode = avgR; lastFine = avgR;
+                        slow = true;
+                        return avgR;
+                    }
+                }
                 // 간격이 제각각인 구간(빠르기가 미끄러지듯 변하는 악구)에서 어쩌다 두 번 나온 간격은 새 손속의 근거가 못 된다:
                 // 앞으로 8개 간격이 다섯 가지 넘게 흩어져 있고 가장 흔한 것도 두 번뿐이며 간격이 한쪽으로만 변해 가는데, 채보의 박으로 보면 지금 칸이 박의 2배수이고 새 칸은 아니면 바꾸지 않는다.
                 int totc = 0; foreach (int cq in cnts) totc += cq;
@@ -722,7 +737,7 @@ namespace FingerLab
         }
 
         // 무규칙 개박(박 기준 없이 간격이 계속 바뀌는 빽빽한 구간) 자동 처리: 후보를 찾아 박 고정으로 한 번 더 짜 보고, 결과가 나아진 구간만 남긴다.
-        public static bool OptLockEdge = true; public static bool OptLockEven = true; public static bool OptRollEven = true; public static bool OptLockGrace = true; public static bool OptTriFlamRun = true; public static bool OptSwStay = true, OptSwStayNear = true; public static double SwStayNearGap = 0.022; public static double SwStayMax = 0.25; public static bool OptPairAnchor = true, OptBeatBack = true, OptBeatRollChain = true; public static bool OptBeatAuto2 = true; public static double BeatAuto2Irr = 0.6; public static int BeatAuto2Win = 48, BeatAuto2Min = 32;
+        public static bool OptLockEdge = true; public static bool OptLockEven = true; public static bool OptRollEven = true; public static bool OptLockGrace = true; public static bool OptTriFlamRun = true; public static bool OptSwStay = true, OptSwStayNear = true; public static double SwStayNearGap = 0.022; public static double SwStayMax = 0.25; public static bool OptPairAnchor = true, OptBeatBack = true, OptBeatRollChain = true; public static bool OptBeatAuto2 = true; public static bool OptBeatAuto2Beat = true; public static double BeatAuto2BeatIrr = 0.70; public static double BeatAuto2Irr = 0.6; public static int BeatAuto2Win = 48, BeatAuto2Min = 32;
         private static readonly List<int[]> rollSplit = new List<int[]>();   // 표시하지 못한 마지막 굴림: {굴림 첫 타격, 착지 묶음 첫 타격}
         private static readonly List<double[]> rollNext = new List<double[]>();   // 이어지는 굴림마다: {다음 착지 시각(표시하지 못한 뒤쪽 굴림의 착지 박), 그 굴림이 시작하는 타격}. 곡에 굴림 이음이 여러 번 나와도 각각 따로 본다
         private static int rollLand = -1;           // 방금 표시한 한 박 굴림의 착지 타격(이어지는 굴림은 여기서 시작한다)
@@ -795,6 +810,7 @@ namespace FingerLab
             if (OptBeatAuto2 && cands != null && cands.Count > 0)
             {
                 var baseBad = new int[cands.Count]; for (int k = 0; k < cands.Count; k++) baseBad[k] = RoughCount(notes, cands[k][0], cands[k][1]);
+                if (Environment.GetEnvironmentVariable("BAUTO") != null) for (int k = 0; k < cands.Count; k++) Console.Error.WriteLine("BCAND " + cands[k][0] + "~" + cands[k][1] + " bad=" + baseBad[k]);
                 var skipBase = tupSkipIdx == null ? null : new HashSet<int>(tupSkipIdx);
                 var shiftBase = tupShiftIdx == null ? null : new HashSet<int>(tupShiftIdx);
                 Action redo = () =>
@@ -2000,17 +2016,40 @@ namespace FingerLab
                     for (int c0 = 0; c0 + W / 2 < N; c0 += 8)
                     {
                         int c1 = Math.Min(N - 1, c0 + W - 1);
-                        if ((notes[c1].t - notes[c0].t) / (c1 - c0) >= sMin) continue;
-                        if (Irregularity(notes, c0, c1, 16) < BeatAuto2Irr) continue;
-                        for (int q = c0; q <= c1; q++) mark[q] = true;
+                        double avg = (notes[c1].t - notes[c0].t) / (c1 - c0);
+                        bool dense = avg < sMin;
+                        double domB = 0;
+                        // 평균 간격이 한 손 한계(sMin)를 살짝 넘더라도, 박이 일정(90% 이상)하고 박당 1타를 넘으며(avg < domB, 1키 한계 미만)
+                        // 불규칙도가 높으면(BeatAuto2BeatIrr 이상) 박 고정 후보로 올려 A/B 검증(RoughCount)에 맡긴다.
+                        if (!dense && OptBeatAuto2Beat && sOne < 1e6 && avg < sOne * 0.999)
+                        {
+                            var bc = new Dictionary<long, int>(); int top = 0;
+                            for (int q = c0; q <= c1; q++)
+                            {
+                                double bq = notes[q].beat; if (!(bq > 0)) continue;
+                                while (bq < sMin * 0.999) bq *= 2; while (bq >= 2 * sMin * 0.999) bq /= 2;
+                                long key = (long)Math.Round(bq * 20000); int cn; bc.TryGetValue(key, out cn); bc[key] = ++cn;
+                                if (cn > top) { top = cn; domB = bq; }
+                            }
+                            if (domB > 0 && top >= 0.9 * (c1 - c0 + 1) && avg < domB) dense = true;
+                        }
+                        if (!dense) continue;
+                        double needIrr = avg < sMin ? BeatAuto2Irr : BeatAuto2BeatIrr;
+                        if (Irregularity(notes, c0, c1, 16) < needIrr) continue;
+                        for (int q = c0; q <= c1; q++)
+                            if (domB <= 0 || (notes[q].beat > 0 && Pow2x(notes[q].beat / domB, 0.03))) mark[q] = true;
                     }
+                    // 이미 박 고정된 구간(자동·수동)과 겹치는 부분은 후보에서 빼고 나머지만 남긴다(겹친다고 후보 전체를 버리면 바로 앞 구간이 통째로 빠진다).
+                    if (OptBeatAuto2Beat)
+                        for (int q = 0; q < N; q++)
+                            if (mark[q]) foreach (var l0 in locks) if (l0[2] != 1 && notes[q].tile <= l0[1] && notes[q].tile >= l0[0]) { mark[q] = false; break; }
                     beatCandOut = new List<int[]>();
                     for (int q = 0; q < N; q++)
                     {
                         if (!mark[q]) continue;
                         int e = q; while (e + 1 < N && mark[e + 1]) e++;
                         bool clash = false;
-                        foreach (var l0 in locks) if (notes[q].tile <= l0[1] && notes[e].tile >= l0[0]) clash = true;
+                        foreach (var l0 in locks) if ((!OptBeatAuto2Beat || l0[2] != 1) && notes[q].tile <= l0[1] && notes[e].tile >= l0[0]) clash = true;
                         if (triForce != null) foreach (var f0 in triForce) if (f0[1] >= f0[0] && notes[q].tile <= f0[1] && notes[e].tile >= f0[0]) clash = true;
                         if (e - q + 1 >= BeatAuto2Min && !clash) beatCandOut.Add(new[] { notes[q].tile, notes[e].tile });
                         q = e;
