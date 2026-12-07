@@ -177,7 +177,7 @@ namespace FingerLab
             return d;
         }
         public static bool OptUnsplit = true, OptSwing = true, OptChordBin = true, OptBigAlt = true, OptChordMin = true, OptDefer = true, OptWindow = true, OptBumpSoon = true, OptGrace = true, OptSwingFast = true, OptSwingBack = true, OptFit = true, OptRestMain = true, RestAny = true, OptSwing3 = true, OptSubAlt = false, OptTuplet = true, OptCapSplit = true, OptDrift = true, OptSwNew = true, OptTupS = true, OptSlowBack = true, OptOffPair = true, OptSextS = true, OptRunAnchor = true, OptGrid = true, OptOneOut = true, OptKeepBeat = true, OptLead = true, OptRunTail = true, OptTailKeep = true, OptRunFit = true, OptBackBeat = true, OptChordRun = true, OptWeakMode = true, OptFastMain = true, OptRollHold = true, OptBumpUndo = true; public static int BackMax = 200; public static bool OptCluster = true, OptClusterS = true, OptUnitS = true, OptHoldFree = true, OptMergeNeed = true, OptExcur = true, OptClusterDefer = false; public static double ClusterGap = 0.016, RepEps = 0.0005, HoldRelBlock = 0.03;
-        public static bool OptSingleCut = true; public static double SingleCutPrev = 0.95, SingleCutRoom = 0.92; public static int SingleCutMin = 4, SingleCutPc = 4; public static bool OptSnapFit = true; public static double SnapFitMax = 0.10, SnapFitMin = 0.12; public static int SnapFitK = 4; public static bool OptGraceSplit = true; public static double GraceGap = 0.02, GraceTol = 0.04; public static bool OptStrictGrid = true; public static bool OptSubKeep = true, OptBumpRep = true, BumpRepOne = false, OptGridBack = true, OptClusterEdge = true, OptBlade24 = true, OptTri3 = true, OptOneThumb5 = true, OptThumb2First = true; public static double ThumbHoldRatio = 0.70; public static bool OptStayFit = true, OptBumpAlt = false, OptCapDebt = true, OptRestGrid = true; public static int RestGridN = 6; public static bool RestGridSingle = false, OptAccFix = false, OptRestLead = true, OptGridLock = true; public static double GridLockTol = 0.25, GridLockBreak = 4.5, GridLockFrac = 0.6; public static int GridLockMin = 60, GridLockCount, GridLockMode = 1; public static double GridLockW = 0.45; public static int StayFitN = 6; public static double StayFitTol = 0.06; public static int Tri3Min = 3, Tri3Max = 15; public static int GridBackMax = 64, GridBackMin = 6; public static double ClusterDenseX = 0.85, ClusterDenseRatio = 2.2; public static bool OptBusyMerge = true; public static int BusyPrev = 2; public static double BusyStop = 0.18; public static bool OptThumbCluster = true, OptBlade6 = true; public static double ThumbClusterGap = 0.025, ThumbClusterRatio = 1.9, ThumbClusterAfter = 1.4, Blade6Slow = 1.5; public static double SingleCutNear = 0.67; public static int ClusterMin = 3; public static int FitMode = 7; public static double KeepTol = 0.05, SwingMax = 6;
+        public static bool OptSingleCut = true; public static double SingleCutPrev = 0.95, SingleCutRoom = 0.92; public static int SingleCutMin = 4, SingleCutPc = 4; public static bool OptSnapFit = true; public static double SnapFitMax = 0.10, SnapFitMin = 0.12; public static int SnapFitK = 4; public static bool OptGraceSplit = true; public static double GraceGap = 0.02, GraceTol = 0.04; public static bool OptStrictGrid = true; public static bool OptSubKeep = true, OptBumpRep = true, BumpRepOne = false, OptGridBack = true, OptClusterEdge = true, OptBlade24 = true, OptTri3 = true, OptOneThumb5 = true, OptThumb2First = true; public static double ThumbHoldRatio = 0.70; public static bool OptStayFit = true, OptBumpAlt = false, OptCapDebt = true, OptRestGrid = true; public static int RestGridN = 6; public static bool RestGridSingle = false, OptAccFix = false, OptRestLead = true, OptGridLock = true; public static double GridLockTol = 0.25, GridLockBreak = 4.5, GridLockFrac = 0.6; public static int GridLockMin = 60, GridLockCount, GridLockMode = 1; public static double GridLockW = 0.45; public static int StayFitN = 6; public static double StayFitTol = 0.06; public static int Tri3Min = 3, Tri3Max = 15; public static int GridBackMax = 64, GridBackMin = 6; public static double ClusterDenseX = 0.85, ClusterDenseRatio = 2.2; public static bool OptBusyMerge = true; public static int BusyPrev = 2; public static double BusyStop = 0.18; public static bool OptThumbCluster = true, OptBlade6 = true; public static double ThumbClusterGap = 0.025, ThumbClusterRatio = 1.9, ThumbClusterAfter = 1.4, Blade6Slow = 1.5; public static double SingleCutNear = 0.67; public static int ClusterMin = 3; public static int FitMode = 7; public static double KeepTol = 0.05, SwingMax = 6; public static bool OptRunFitNext = true, OptTwoSlotFit = true;
         private static bool[] tupSkipG;   // 묶음 번호 → 1+2 로 칠 3타 셋잇단에 속함
         private static double lastTupS;   // Target 이 본 5잇단·7잇단 뭉치의 길이(뭉치 하나 = 한 칸으로 볼 때의 칸 길이). 없으면 0
 
@@ -1260,7 +1260,7 @@ namespace FingerLab
                 // 못갖춘마디로 붙이느라 칸 하나를 줄였으면(swStay) 다음 쉼(1.5칸 이상 빔)에서 한 칸을 되돌려 준다: 쉼 뒤의 칸 번호가 예전과 같아야
                 // 뒤 단계(쉰 뒤 손, 1키 구간 시작 손)의 판단이 그 구간 밖에서는 달라지지 않는다.
                 if (swDebt && newGroup && t - notes[i - 1].t >= 1.5 * segS[i - 1]) { slot++; swDebt = false; }
-                bool switched = false, oneKeyStart = false, swTup = false, keptRun = false;
+                bool switched = false, oneKeyStart = false, swTup = false, keptRun = false, twoSlotKeep = false;
                 // 큰 동타(3키 이상)는 한 손이 번갈아 칠 수 있을 만큼(2키 한계 이상) 떨어진 타격과 한 칸에 몰지 않고 손을 바꿔 친다.
                 if (OptBigAlt && newGroup && notes[i - 1].slot == slot && (gSize[gOf[i]] >= 3 || gSize[gOf[i - 1]] >= 3)
                     && t - grp[gOf[i - 1]] >= sMin * 0.999 && (t - s0) / S < InSlot && !TriBeatAt(gOf[i]))
@@ -1580,9 +1580,20 @@ namespace FingerLab
                             while (rb + 1 < N && rb - i < 32 && Math.Abs(Math.Log((notes[rb + 1].t - notes[rb].t) / lastMode)) < 0.05) rb++;
                             double span = notes[rb].t - notes[ra].t, hq = span / (sFresh / 2);
                             runFit = rb - ra >= 3 && hq <= 8.1 && Math.Round(hq) >= 1 && Math.Abs(hq - Math.Round(hq)) < 0.03 * Math.Round(hq);
+                            // 원호 끝 타격 다음의 착지 타격(rb + 1)까지 포함한 길이가 반 칸 배수인 짧은 토막(예: 165도 7타 + 285도 착지 1타 = 2칸)도 같다.
+                            if (!runFit && OptRunFitNext && rb - ra >= 3 && rb + 1 < N && notes[rb + 1].t - notes[rb].t < sFresh)
+                            {
+                                double span2 = notes[rb + 1].t - notes[ra].t, hq2 = span2 / (sFresh / 2);
+                                runFit = hq2 <= 8.1 && Math.Round(hq2) >= 1 && Math.Abs(hq2 - Math.Round(hq2)) < 0.03 * Math.Round(hq2);
+                            }
                         }
+                        // 비정수 각도 연타(예: 165도 회전) 때문에 손속을 늦추면(c > sFresh) 박자와 어긋나 7~8키가 될 때,
+                        // 두 칸 주기가 정수 타격으로 맞아떨어지고(5·4 / 4·3 교대) 큰 손도 6키 이하(handCap - 2)이면 기존 손속을 유지한다.
+                        int m2 = (int)Math.Round(2 * kq);
+                        bool twoSlotFit = OptTwoSlotFit && c > sFresh && lastMode > 0 && kq > 2.9
+                            && (m2 + 1) / 2 <= Math.Max(4, handCap - 2) && Math.Abs(m2 / kq - 2.0) <= Tol;
                         bool keepBeat = OptKeepBeat && take && !tripRaw && !forced && !slowSection && !tupFit && !fromOne && !oneKeyHit && !sOneKey
-                            && lastMode > 0 && lastMode < sMin * 0.999 && (((kn == 5 || kn == 7) && kn <= handCap && Math.Abs(kq - kn) < KeepTol * kn) || runFit)
+                            && lastMode > 0 && lastMode < sMin * 0.999 && (((kn == 5 || kn == 7) && kn <= handCap && Math.Abs(kq - kn) < KeepTol * kn) || runFit || twoSlotFit)
                             && RunBeat(notes, i, out double kb) && Pow2(sFresh / kb) && !Pow2(c / kb);
                         // (오래전(BackMax타 넘게 전)에 쓰던 더 긴 칸으로 되돌아가려는 경우도 같다: 그 칸은 셋잇단 전에 치던 손속이 아니라 한참 전 악구의 것이다.)
                         // 조금 전(96타 이내)에 박자 유지로 지킨 칸이면, 예전 손속(1.33배·1.5배 차이)으로 "되돌아가는" 전환도, 채보의 박으로 보면 지금 칸이 박의 2배수이고 돌아갈 칸은 아니며
@@ -1595,6 +1606,8 @@ namespace FingerLab
                             take = false; keptAt = i; if (StatLog != null) StatLog.Add(notes[i].tile + " keepbeat");
                             // 그 연타가 여기서 시작하는가: 바로 앞 간격이 연타 간격보다 길다(더 짧으면 꾸밈음이 붙은 것이지 시작이 아니다).
                             keptRun = t - notes[i - 1].t > 1.05 * lastMode;
+                            // 비정수 2칸 주기 회전 중에는 s0 스냅으로 박자가 표류하지 않게 정확한 칸 길이로만 전진한다.
+                            twoSlotKeep = twoSlotFit && !runFit && !((kn == 5 || kn == 7) && kn <= handCap && Math.Abs(kq - kn) < KeepTol * kn);
                         }
                         // 12ms 안에 바짝 붙은 뭉치의 한가운데에서는 칸을 바꾸지 않는다(뭉치가 두 손으로 갈라진다).
                         // 미룬 전환은 뭉치가 끝난 다음 타격에서 한다.
@@ -1827,7 +1840,8 @@ namespace FingerLab
                 else if (newGroup && x >= InSlot)
                 {
                     int j = (int)Math.Round(x);
-                    if (Math.Abs(x - j) <= Tol) { if (x < j - 0.01) earlySlot = slot + j; s0 = t; off = 0; }
+                    if (twoSlotKeep && x <= 1.6) { j = Math.Max(1, (int)Math.Floor(x + Tol)); s0 += j * S; off = 0; }
+                    else if (Math.Abs(x - j) <= Tol) { if (x < j - 0.01) earlySlot = slot + j; s0 = t; off = 0; }
                     else if (x > 1.6) { s0 = t; off = 0; restAt = gOf[i]; }                                         // 쉼 뒤에 엇나간 타격: 박자를 여기에 다시 맞춤
                     else
                     {
