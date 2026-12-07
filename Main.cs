@@ -129,6 +129,14 @@ namespace FingerLab
 #endif
             Clock.Calibrate();
             LoadPins();
+            // 곡을 예약하는 메서드(scrConductor.StartMusic) 바로 앞에서 타법을 다 짜 둔다: 시작을 누르면 다 짤 때까지 멈췄다가 그 뒤에 카운트가 시작된다(사용자 2026-12-07).
+            try
+            {
+                var sm = HarmonyLib.AccessTools.Method(typeof(scrConductor), "StartMusic");
+                if (sm != null) { new HarmonyLib.Harmony("FingerMacro.Prebuild").Patch(sm, prefix: new HarmonyLib.HarmonyMethod(typeof(Main), nameof(StartMusicPrefix))); modEntry.Logger.Log("시작 전 타법 준비: 켜짐"); }
+                else modEntry.Logger.Log("시작 전 타법 준비: StartMusic 을 찾지 못해 끔(예전처럼 시작할 때 짬)");
+            }
+            catch (Exception ex) { modEntry.Logger.Log("시작 전 타법 준비 실패: " + ex.Message); }
 #if !VIEWONLY
             if (Native.IsMac) modEntry.Logger.Log("맥 키 번호: " + Mac.Resolve());
             if (Native.IsMac) modEntry.Logger.Log("맥: SkyHook 키 이벤트로 입력합니다 (게임 설정에서 비동기 입력이 켜져 있어야 함). 점검: " + Mac.SelfCheck());
@@ -156,6 +164,7 @@ namespace FingerLab
             else
             {
                 Engine.Shutdown();
+                if (holding) { holdFrames = 99; HoldTick(); }   // 끄는 순간 붙잡아 둔 시작이 있으면 바로 이어 준다(꺼진 모드는 OnUpdate 가 안 불릴 수 있다)
             }
             return true;
         }
@@ -181,6 +190,86 @@ namespace FingerLab
         }
 
         private static Schedule sumSch, cachedSch;
+        private static string PlanKey(List<scrFloor> floors, int planStart, double realPitch, string pinTxt, string triTxt)
+        {
+            int curFloors = floors.Count;
+            return $"{curFloors}|{ChartSig(floors)}|{planStart}|{realPitch:R}|{settings.pitchKeep}|{settings.rightMain}|{settings.rightFingers}|{settings.rightAdd}|{settings.rightSeq7}|{settings.rightSeq8}|{settings.leftFingers}|{settings.leftThumbs}|{settings.left14}|{settings.left16}|{settings.baseMaxBpm:R}|{settings.oneKeyBpm:R}|{settings.burstBpm:R}|{settings.fixedSlotBpm:R}|{settings.maxChord}|{settings.maxSubRun}|{settings.minRepeatMs:R}|{settings.holdMs:R}|{settings.repGuardMs:R}|{settings.triMode}|{settings.restMode}|{settings.beatAuto}|{pinTxt}|{triTxt}";
+        }
+        /// <summary>곡 예약 시점의 시작 타일. 중간 시작(체크포인트·에디터에서 고른 타일)은 게임이 곡 예약 뒤에야 그 타일로 옮겨 가므로(OnMusicScheduled → Scrub),
+        /// 그 전에는 서 있는 타일이 아니라 GCS.checkpointNum 을 봐야 한다. 전에는 0번 타일 기준으로 짜 놓고 카운트다운에서 다시 짜느라 렉이 걸려 죽었다(사용자 2026-12-08).</summary>
+        private static int StartTile(scrController c, scrLevelMaker lm)
+        {
+            try { int n = GCS.checkpointNum; if (n > 0 && lm != null && lm.listFloors != null && n < lm.listFloors.Count) return n; } catch { }
+            return c.currFloor != null ? c.currFloor.seqID : 0;
+        }
+        /// <summary>지금 시작하면 쓸 타법이 이미 짜여 있는가(캐시).</summary>
+        private static bool PlanCached(scrController c, scrLevelMaker lm, double realPitch)
+        {
+            if (settings.jitterMs != 0 || cachedSch == null || cachedSch.level != (object)lm) return false;
+            var floors = lm.listFloors; int start = StartTile(c, lm);
+            string pinTxt, triTxt; if (!pinMap.TryGetValue(floors.Count, out pinTxt)) pinTxt = ""; if (!triMap.TryGetValue(floors.Count, out triTxt)) triTxt = "";
+            return cachedKey == PlanKey(floors, start, realPitch, pinTxt, triTxt);
+        }
+        // 시작 보류: 타법이 아직 없으면 곡 예약(StartMusic)을 잠깐 붙잡아 두고, 화면 가운데에 "짜는 중"을 띄운 뒤 짜고 나서 예약을 이어 한다.
+        private static bool holding, startBypass; private static int holdFrames; private static scrConductor holdCd; private static Action holdA, holdB;
+        /// <summary>게임이 곡을 예약하기 직전에 불린다. 타법이 준비돼 있으면 그대로 진행하고, 없으면 예약을 미뤄 둔다(OnUpdate 가 짠 뒤 다시 부른다).</summary>
+        public static bool StartMusicPrefix(scrConductor __instance, Action __0, Action __1)
+        {
+            try
+            {
+                if (startBypass) return true;
+                holding = false; holdCd = null; holdA = null; holdB = null;   // 붙잡아 둔 시작이 있는데 게임이 또 시작을 불렀다: 새 호출이 앞의 것을 대신한다(두 번 시작 방지)
+                if (!enabled || settings == null || !settings.auto || settings.jitterMs != 0) return true;
+                var c = scrController.instance; var lm = scrLevelMaker.instance;
+                if (c == null || !c.gameworld || lm == null || __instance == null || __instance.song == null || lm.listFloors == null || lm.listFloors.Count < 2) return true;
+                double p = __instance.song.pitch; if (p <= 0) p = 1;
+                if (PlanCached(c, lm, p)) return true;
+                holdCd = __instance; holdA = __0; holdB = __1; holdFrames = 0; holding = true;
+                return false;
+            }
+            catch (Exception ex) { LogOnce("시작 전 타법 준비 오류: " + ex.Message); holding = false; return true; }
+        }
+        /// <summary>보류해 둔 시작을 처리한다: "짜는 중" 표시가 화면에 그려지도록 두 프레임 기다린 뒤 짜고, 곡 예약을 이어 한다.</summary>
+        private static void HoldTick()
+        {
+            if (!holding || ++holdFrames < 3) return;
+            holding = false;
+            var cd = holdCd; var a = holdA; var b = holdB; holdCd = null; holdA = null; holdB = null;
+            try
+            {
+                var c = scrController.instance; var lm = scrLevelMaker.instance;
+                if (cd == null || c == null || !c.gameworld || lm == null) return;   // 그 사이 레벨을 나갔다: 짜지는 않고, 게임이 부른 시작만 그대로 이어 준다
+                if (enabled && settings.auto)
+                {
+                    double p = cd.song != null ? cd.song.pitch : 1; if (p <= 0) p = 1;
+                    try { BuildSchedule(c, lm, p, StartTile(c, lm)); Engine.Stop(); sumSch = null; }
+                    catch (Exception ex) { LogOnce("시작 전 타법 준비 오류: " + ex.Message); }
+                }
+            }
+            finally
+            {
+                if (cd != null) { startBypass = true; try { cd.StartMusic(a, b); } catch (Exception ex) { mod.Logger.Log("시작 이어 하기 오류: " + ex); } finally { startBypass = false; } }
+            }
+        }
+        private static GUIStyle loadStyle;
+        private static void DrawLoading()
+        {
+            float k = Mathf.Max(1f, Screen.height / 1080f);
+            if (loadStyle == null) loadStyle = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+            loadStyle.fontSize = Mathf.RoundToInt(26 * k);
+            float w = 420 * k, h = 90 * k;
+            var old = GUI.color; GUI.color = new Color(1f, 1f, 1f, 0.95f);
+            GUI.Box(new Rect((Screen.width - w) / 2, (Screen.height - h) / 2, w, h), "타법 짜는 중…", loadStyle);
+            GUI.color = old;
+        }
+        private static string preWant; private static float preWantAt;
+        /// <summary>시작 전에 알 수 있는 시작 타일: 에디터에서 편집 중이면 고른 타일, 아니면 지금 서 있는 타일(체크포인트).</summary>
+        private static int PreStart(scrController c)
+        {
+            try { var ed = scnEditor.instance; if (ed != null && !ed.playMode && ed.selectedFloors != null && ed.selectedFloors.Count > 0) return ed.selectedFloors[0].seqID; } catch { }
+            return StartTile(c, scrLevelMaker.instance);
+        }
+        private static string preKey;   // 미리 짜 둔 상태(레벨·타일 수·시작 타일·피치)
         private static string cachedKey;
 
         private static void OnSkyKey(SkyHookEvent ev)
@@ -199,6 +288,7 @@ namespace FingerLab
         private static void OnUpdate(UnityModManager.ModEntry e, float dt)
         {
             if (Native.IsMac) JipperFix.TryApply(e);
+            HoldTick();   // 모드를 끈 사이에도 붙잡아 둔 시작은 반드시 이어 준다
             if (!enabled) return;
             try
             {
@@ -207,7 +297,32 @@ namespace FingerLab
                 var c = scrController.instance;
                 bool inLevel = c != null && c.gameworld && !c.paused;
                 States st = inLevel ? c.state : States.None;
-                bool playing = inLevel && (st == States.PlayerControl || st == States.Countdown);
+                bool playing = inLevel && (st == States.PlayerControl || st == States.Countdown) && !Input.GetKey(KeyCode.Escape);   // ESC 를 누르고 있는 동안은 치지 않는다(일시정지 메뉴로 키가 새지 않게)
+
+                // 미리 짜 두기: 레벨이 열려 있고 아직 치기 전(시작 대기·죽은 뒤·체크포인트 대기)이면 타법을 미리 짜서 캐시에 넣어 둔다.
+                // 전에는 카운트다운이 시작된 프레임에 짰는데, 큰 맵은 짜는 데 1초 안팎이 걸려 그동안 곡이 먼저 나가 첫 타격을 놓치고 죽었다(사용자 2026-12-07).
+                // 시작 타일이나 피치가 그 뒤에 바뀌면 캐시가 안 맞아 예전처럼 시작할 때 짠다. 흔들림을 켠 경우는 캐시를 쓰지 않으므로 미리 짜지 않는다.
+                bool preOk = st == States.Start || st == States.Checkpoint;   // 죽은 화면·클리어 화면에서는 짜지 않는다(서 있는 타일이 시작 타일이 아니고, 방금 친 기록 파일을 덮어쓴다)
+                if (!preOk) { try { var ed0 = scnEditor.instance; preOk = ed0 != null && !ed0.playMode; } catch { } }
+                if (settings.auto && inLevel && !playing && preOk && settings.jitterMs == 0)
+                {
+                    var lm0 = scrLevelMaker.instance; var cd0 = scrConductor.instance;
+                    if (lm0 != null && cd0 != null && cd0.song != null && lm0.listFloors != null && lm0.listFloors.Count > 1)
+                    {
+                        double p0 = cd0.song.pitch; if (p0 <= 0) p0 = 1;
+                        int st0 = PreStart(c);
+                        string pk = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(lm0) + "|" + lm0.listFloors.Count + "|" + st0 + "|" + p0.ToString("R", CultureInfo.InvariantCulture);
+                        // 시작 타일이 바뀐 직후에는 0.3초 기다렸다 짠다(에디터에서 타일을 연달아 고르는 동안 매번 멈추지 않게)
+                        if (pk != preWant) { preWant = pk; preWantAt = Time.unscaledTime; }
+                        if (pk != preKey && Time.unscaledTime - preWantAt >= 0.3f)
+                        {
+                            preKey = pk;
+                            BuildSchedule(c, lm0, p0, st0);
+                            Engine.Stop(); sumSch = null;   // 아직 치지 않는다: 캐시에만 남긴다
+                            status = "준비됨: " + status;
+                        }
+                    }
+                }
 
                 if (playing && (settings.auto || settings.recordInput))
                 {
@@ -318,6 +433,7 @@ namespace FingerLab
                         {
                             string dir = Path.GetFileName(Path.GetDirectoryName(ps) ?? "");
                             r += " | 파일: " + (dir.Length > 0 ? dir + "/" : "") + Path.GetFileName(ps);
+                            string tuf = TufInfo(ps, dir); if (tuf.Length > 0) r += " | " + tuf;
                         }
                     }
                     catch { }
@@ -327,6 +443,47 @@ namespace FingerLab
             catch { }
             try { if (!string.IsNullOrEmpty(GCS.internalLevelName)) return GCS.internalLevelName; } catch { }
             return "";
+        }
+
+        private static string tufKey = "", tufVal = "";
+        /// <summary>난도·제작자: TUFHelper 모드가 받아 둔 레벨 목록(Mods/TUFHelper*/Levels.json)에서 읽는다(사용자 2026-12-08).
+        /// TUFHelper 로 받은 맵(…/TUFHelper/Levels/이름 번호/)일 때만, 폴더 이름 끝 숫자를 TUF 번호로 본다. 없거나 못 읽으면 빈칸.
+        /// 읽기만 하고 네트워크는 쓰지 않는다.</summary>
+        private static string TufInfo(string levelPath, string dir)
+        {
+            try
+            {
+                if (levelPath.Replace((char)92, (char)47).IndexOf("/TUFHelper/", StringComparison.OrdinalIgnoreCase) < 0) return "";
+                var mId = System.Text.RegularExpressions.Regex.Match(dir, " ([0-9]{1,7})$");
+                if (!mId.Success) return "";
+                string id = mId.Groups[1].Value;
+                string mods = Path.GetDirectoryName(mod.Path.TrimEnd((char)92, (char)47)) ?? "";
+                string file = null;
+                foreach (var d in Directory.GetDirectories(mods, "TUFHelper*"))
+                {
+                    string f = Path.Combine(d, "Levels.json");
+                    if (File.Exists(f)) { file = f; break; }
+                }
+                if (file == null) return "";
+                string key = id + "|" + File.GetLastWriteTimeUtc(file).Ticks;
+                if (key == tufKey) return tufVal;
+                string txt = File.ReadAllText(file);
+                string res = "";
+                // 목록은 들여쓰기된 JSON: 레벨 항목의 "id" 는 6칸 들여쓰기(태그·난도 안의 id 는 더 깊다).
+                var m = System.Text.RegularExpressions.Regex.Match(txt, "(?m)^ {6}\"id\": " + id + ",");
+                if (m.Success)
+                {
+                    var nx = System.Text.RegularExpressions.Regex.Match(txt.Substring(m.Index + m.Length), "(?m)^ {6}\"id\": ");
+                    string seg = nx.Success ? txt.Substring(m.Index, m.Length + nx.Index) : txt.Substring(m.Index);
+                    var mc = System.Text.RegularExpressions.Regex.Match(seg, "(?m)^ {6}\"creator\": \"((?:[^\"\\\\]|\\\\.)*)\"");
+                    var md = System.Text.RegularExpressions.Regex.Match(seg, "(?ms)^ {6}\"difficulty\": [{].*?\"name\": \"((?:[^\"\\\\]|\\\\.)*)\"");
+                    if (md.Success) res = "난도: " + System.Text.RegularExpressions.Regex.Unescape(md.Groups[1].Value) + " (TUF " + id + ")";
+                    if (mc.Success && mc.Groups[1].Value.Length > 0) res += (res.Length > 0 ? " | " : "") + "TUF 제작: " + System.Text.RegularExpressions.Regex.Unescape(mc.Groups[1].Value);
+                }
+                tufKey = key; tufVal = res;
+                return res;
+            }
+            catch { return ""; }
         }
 
         /// <summary>실제 입력 기록을 끝내고 Mods/FingerMacro/last_input.csv 에 쓴다(메인 스레드는 목록 복사만, 글자 조립·쓰기는 백그라운드).</summary>
@@ -346,21 +503,33 @@ namespace FingerLab
             return d < 2;
         }
 
-        private static void BuildSchedule(scrController c, scrLevelMaker lm, double pitch)
+        /// <summary>시작 타일 뒤의 첫 타격부터 치도록 스케줄에서 건너뛸 자리를 찾는다(시작 타일에 들어선 시각보다 뒤의 첫 키 이벤트).</summary>
+        private static int SeekIdx(Schedule sch, List<scrFloor> floors, int start, double realPitch)
+        {
+            if (sch == null || sch.ev == null || start <= 0 || start >= floors.Count) return 0;
+            double t0 = floors[start].entryTime / realPitch + 1e-4;
+            int lo = 0, hi = sch.ev.Length;
+            while (lo < hi) { int mid = (lo + hi) / 2; if (sch.ev[mid].t <= t0) lo = mid + 1; else hi = mid; }
+            return lo;
+        }
+
+        private static void BuildSchedule(scrController c, scrLevelMaker lm, double pitch, int startOverride = -1)
         {
             Engine.Stop();
             Clock.Calibrate();
             double realPitch = pitch;
             if (settings.pitchKeep) pitch = 1;      // 100% 기준으로 짜고, 다 짠 뒤에 시간만 실제 피치로 바꾼다(아래)
             var floors = lm.listFloors;
-            int start = c.currFloor != null ? c.currFloor.seqID : 0;
+            int start = startOverride >= 0 ? startOverride : (c.currFloor != null ? c.currFloor.seqID : 0);
+            // 중간에서 시작하면 그 자리부터 새로 치듯이 짠다(사용자 2026-12-07: 맵 전체로 짜고 건너뛰는 방식은 쓰지 않는다).
+            int planStart = start;
             curFloors = floors.Count;
             string pinTxt; settings.handPins = pinMap.TryGetValue(curFloors, out pinTxt) ? pinTxt : "";
             string triTxt; Planner.TriRanges = triMap.TryGetValue(curFloors, out triTxt) ? triTxt : "";
-            string cacheKey = $"{curFloors}|{ChartSig(floors)}|{start}|{realPitch:R}|{settings.pitchKeep}|{settings.rightMain}|{settings.rightFingers}|{settings.rightAdd}|{settings.rightSeq7}|{settings.rightSeq8}|{settings.leftFingers}|{settings.leftThumbs}|{settings.left14}|{settings.left16}|{settings.baseMaxBpm:R}|{settings.oneKeyBpm:R}|{settings.burstBpm:R}|{settings.fixedSlotBpm:R}|{settings.maxChord}|{settings.maxSubRun}|{settings.minRepeatMs:R}|{settings.holdMs:R}|{settings.repGuardMs:R}|{settings.triMode}|{settings.restMode}|{settings.beatAuto}|{pinTxt}|{triTxt}";
+            string cacheKey = PlanKey(floors, planStart, realPitch, pinTxt, triTxt);
             if (settings.jitterMs == 0 && cachedSch != null && cachedSch.level == (object)lm && cachedKey == cacheKey)
             {
-                cachedSch.idx = 0;
+                cachedSch.idx = SeekIdx(cachedSch, floors, start, realPitch);
                 Engine.sent = 0; Engine.dropped = 0;
                 if (Native.IsMac && !AsyncInputManager.isActive) mod.Logger.Log("경고: 비동기 입력이 꺼져 있어 맥에서는 매크로 키가 게임에 들어가지 않습니다");
                 mod.Logger.Log($"타법 시작(캐시): 타격 {cachedSch.notes}개");
@@ -388,7 +557,7 @@ namespace FingerLab
                 if (tot > 0 && Math.Max(mPrev, mCur) >= 0.7 * tot) dirMode = mPrev >= mCur ? 1 : 2;
             }
             catch { dirMode = 0; }
-            for (int i = Math.Max(1, start + 1); i < floors.Count; i++)
+            for (int i = Math.Max(1, planStart + 1); i < floors.Count; i++)
             {
                 var f = floors[i]; var prev = floors[i - 1];
                 if (prev.midSpin)                      // 미드스핀 다음 타일은 자동으로 넘어감
@@ -445,6 +614,7 @@ namespace FingerLab
             sumSch = sch;
             // 흔들림이 든 스케줄은 캐시에 넣지 않는다(흔들림을 0으로 되돌린 뒤에도 흔들린 타법이 다시 쓰이지 않게).
             if (settings.jitterMs == 0) { cachedSch = sch; cachedKey = cacheKey; } else { cachedSch = null; cachedKey = null; }
+            sch.idx = SeekIdx(sch, floors, start, realPitch);
             Engine.schedule = sch;
             status = sch.summary;
             // 파일 쓰기·점검은 모두 백그라운드에서 수행해 레벨 시작 직후 메인 스레드 멈춤을 막는다.
@@ -502,6 +672,7 @@ namespace FingerLab
 
         private static void OnFixedGUI(UnityModManager.ModEntry e)
         {
+            if (enabled && holding) DrawLoading();
             if (!enabled || !settings.overlay) return;
             if (!settings.auto) return;
             var ev = Event.current;

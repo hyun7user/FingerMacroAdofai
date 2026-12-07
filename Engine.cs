@@ -110,6 +110,8 @@ namespace FingerLab
                         if (rem > 30000) { Thread.Sleep(1); continue; }   // 3ms 넘게 남으면 쉼
                         if (rem > 0) { Thread.SpinWait(20); continue; }    // 마지막 구간은 가벼운 스핀 대기
                     }
+                    // ESC 를 누른 순간부터는 보내지 않는다: 게임이 일시정지를 처리하는 프레임까지 기다리면 그 사이 누름이 메뉴에 들어간다(사용자 2026-12-08: esc 로 끊을 때 p 등이 입력됨).
+                    if (!ev.up && Native.EscDown()) { Stop(); continue; }
                     long dropLimit = Native.IsMac ? -2500000 : -800000;
                     lock (gate)
                     {

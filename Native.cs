@@ -33,6 +33,10 @@ namespace FingerLab
         [DllImport("user32.dll")]
         private static extern uint MapVirtualKey(uint code, uint mapType);
 
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
+        /// <summary>ESC 가 지금 눌려 있는가(윈도우). 일시정지 메뉴가 뜨는 순간 매크로 키가 메뉴로 새지 않게, 키 보내는 스레드가 누르기 직전에 본다.</summary>
+        public static bool EscDown() { if (IsMac) return false; try { return (GetAsyncKeyState(0x1B) & 0x8000) != 0; } catch { return false; } }
+
         [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")] private static extern uint WinTimeBeginPeriod(uint ms);
         [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")] private static extern uint WinTimeEndPeriod(uint ms);
 
