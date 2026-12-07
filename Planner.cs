@@ -79,7 +79,7 @@ namespace FingerLab
         static double[] gSpan;
         // 묶음 k 와 k+1 사이가 그 간격(mode)인지. 앞 묶음이 여러 타가 살짝 퍼진 동타(3699·3700·3701 처럼 8ms 에 걸친 3타)면 첫 타격부터 재면 간격이 길어 보인다:
         // 그 간격이 동타의 첫 타격~마지막 타격 사이 어느 타격에서 재도 맞으면 같은 줄로 본다(Bismuth 3699~3708: 동타 4개 + 착지가 "동타 3개 + 착지"로 잘려 한 손 6타가 됐다).
-        public static bool OptRunSpread = true, OptTriPerUniform = true, OptTri12Single = true, OptTriTail = true, OptSwTail = true; public static int SwTailMax = 3; public static bool OptTupLand = true, OptTriPickup = true;
+        public static bool OptRunSpread = true, OptTriPerUniform = true, OptTri12Single = true, OptTriTail = true, OptSwTail = true; public static int SwTailMax = 3; public static bool OptTupLand = true, OptTriPickup = true; public static bool OptSwBrief = true; public static double SwBriefTol = 0.2;
         private static bool RunGap(List<double> g, int k, double mode)
         {
             double gap = g[k + 1] - g[k];
@@ -1333,6 +1333,28 @@ namespace FingerLab
                 {
                     curS = S; curPrevS = JustSwitched(gOf[i]);
                     double c = Target(grp, gOf[i], sMin, true, out bool slowSection, out bool triFit);
+                    // 잠깐 2배 빨라졌다 돌아오는 손속: 새 칸이 지금 칸의 절반쯤인데, 그 간격이 고르게 3~6번만 이어지고(지금 칸 하나 남짓) 쉼 없이 더 빠른 타격으로 넘어가며
+                    // 거기서 칸 후보가 다시 지금 칸과 비슷해지면 손속을 바꾸지 않는다(그 간격의 2배 칸으로 친다). 바꾸면 그 몇 타만 양손이 2배로 번갈아 치고
+                    // 뒤의 굴림들이 한쪽 손에 몰린다(One One 1774~1803, 2키 기준 1000: 오5 왼2 오2 왼3 오8 왼5 오5 → 오5 왼4 오3 왼8 오5 왼5 = 960 이하와 같은 배정).
+                    if (OptSwBrief && c > 0 && !slowSection && !triFit && !oneKeyHit && S > 0 && lastMode > 0 && Math.Abs(Math.Log(2 * c / S)) < SwBriefTol)
+                    {
+                        int gBeg9 = gOf[i], gEnd9 = gBeg9; double md = lastMode;
+                        while (gEnd9 + 1 < grp.Count && Math.Abs(Math.Log((grp[gEnd9 + 1] - grp[gEnd9]) / md)) < 0.05) gEnd9++;
+                        int nrun = gEnd9 - gBeg9;
+                        if (nrun >= 3 && nrun <= 6 && grp[gEnd9] - grp[gBeg9] < 1.25 * S && gEnd9 + 1 < grp.Count && grp[gEnd9 + 1] - grp[gEnd9] < md)
+                        {
+                            double v1 = lastMode, v2 = lastCommon, v3 = lastFine, v4 = lastSwA, v5 = lastSwB, v6 = lastTupS; bool w1 = lastAccentEven, w2 = lastTriBeat, w3 = oneKeyHit;
+                            double c2 = 0;
+                            for (int gj = gEnd9; gj < grp.Count && grp[gj] - grp[gBeg9] < 2 * S; gj++)
+                            {
+                                curS = c; curPrevS = 0; double cx = Target(grp, gj, sMin, true, out bool sl2, out _);
+                                if (cx > 0 && Math.Abs(Math.Log(cx / c)) > TolSwitch) { c2 = sl2 ? 0 : cx; break; }
+                            }
+                            lastMode = v1; lastCommon = v2; lastFine = v3; lastSwA = v4; lastSwB = v5; lastTupS = v6; lastAccentEven = w1; lastTriBeat = w2; oneKeyHit = w3;
+                            curS = S; curPrevS = JustSwitched(gOf[i]);
+                            if (c2 > 0 && Math.Abs(Math.Log(c2 / S)) < SwBriefTol) { c = 2 * c; if (StatLog != null) StatLog.Add(notes[i].tile + " swbrief"); }
+                        }
+                    }
                     // 지금 칸에 그 연타가 1.5묶음씩 들어가는 자리(= 그대로 두면 셋잇단처럼 1·2로 갈라 치게 됨)에서만, 2묶음 칸으로 바꾸는 것을 허락한다.
                     bool ev34 = OptAccentTake && OptAccent34 && lastAccentEven && c > 0 && lastMode > 0 && !sTri && Math.Abs(S / lastMode - 3) < 0.16 && Math.Abs(c / lastMode - 4) < 0.2 && EvenChordRun(grp, gOf[i], lastMode) >= Accent34Min;
                     bool evenWant = ev34 || (OptAccentTake && lastAccentEven && c > 0 && lastMode > 0 && Math.Abs(S / lastMode - 1.5) < 0.08 && Math.Abs(c / lastMode - 2) < 0.1);   // 3묶음 칸 → 4묶음 칸도 같다(사용자 2026-12-06: "짝수 동타는 4키")
