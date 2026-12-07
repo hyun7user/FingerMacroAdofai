@@ -160,7 +160,8 @@ namespace FingerLab
             return true;
         }
 
-        private static Schedule sumSch;
+        private static Schedule sumSch, cachedSch;
+        private static string cachedKey;
 
         private static void OnSkyKey(SkyHookEvent ev)
         {
@@ -168,6 +169,9 @@ namespace FingerLab
             const long Q = 15L * 60 * 10000000;
             long d = t - Clock.Now;
             domainShift = (long)Math.Round((double)d / Q) * Q;
+#if !VIEWONLY
+            Mac.DomainShift = domainShift;
+#endif
             if (InputRec.Active) { try { InputRec.Sky(ev, t - domainShift); } catch { } }
         }
 
@@ -329,8 +333,23 @@ namespace FingerLab
             double realPitch = pitch;
             if (settings.pitchKeep) pitch = 1;      // 100% 기준으로 짜고, 다 짠 뒤에 시간만 실제 피치로 바꾼다(아래)
             var floors = lm.listFloors;
-            double baseBpm = scrConductor.instance.bpm;
             int start = c.currFloor != null ? c.currFloor.seqID : 0;
+            curFloors = floors.Count;
+            string pinTxt; settings.handPins = pinMap.TryGetValue(curFloors, out pinTxt) ? pinTxt : "";
+            string triTxt; Planner.TriRanges = triMap.TryGetValue(curFloors, out triTxt) ? triTxt : "";
+            string cacheKey = $"{curFloors}|{start}|{realPitch:R}|{settings.pitchKeep}|{settings.rightMain}|{settings.rightFingers}|{settings.rightAdd}|{settings.rightSeq7}|{settings.rightSeq8}|{settings.leftFingers}|{settings.leftThumbs}|{settings.left14}|{settings.left16}|{settings.baseMaxBpm:R}|{settings.oneKeyBpm:R}|{settings.burstBpm:R}|{settings.fixedSlotBpm:R}|{settings.maxChord}|{settings.maxSubRun}|{settings.minRepeatMs:R}|{settings.holdMs:R}|{settings.repGuardMs:R}|{settings.triMode}|{settings.restMode}|{settings.beatAuto}|{pinTxt}|{triTxt}";
+            if (settings.jitterMs == 0 && cachedSch != null && cachedSch.level == (object)lm && cachedKey == cacheKey)
+            {
+                cachedSch.idx = 0;
+                Engine.sent = 0; Engine.dropped = 0;
+                if (Native.IsMac && !AsyncInputManager.isActive) mod.Logger.Log("경고: 비동기 입력이 꺼져 있어 맥에서는 매크로 키가 게임에 들어가지 않습니다");
+                mod.Logger.Log($"타법 시작(캐시): 타격 {cachedSch.notes}개");
+                sumSch = cachedSch;
+                Engine.schedule = cachedSch;
+                status = cachedSch.summary;
+                return;
+            }
+            double baseBpm = scrConductor.instance.bpm;
             var notes = new List<Note>();
             Note last = null;
             // 타일 방향(앞 타일 → 이 타일). 채보의 각도 값(floatDirection)이 앞 타일에 적혀 있는지 이 타일에 적혀 있는지는 실제 타일 위치와 맞춰 보고 정한다.
@@ -338,7 +357,7 @@ namespace FingerLab
             try
             {
                 int mPrev = 0, mCur = 0, tot = 0;
-                for (int i = 1; i < floors.Count; i++)
+                for (int i = 1; i < floors.Count && tot < 64; i++)
                 {
                     Vector3 dp = floors[i].transform.position - floors[i - 1].transform.position;
                     if (dp.sqrMagnitude < 1e-4f) continue;
@@ -379,35 +398,17 @@ namespace FingerLab
             }
             foreach (var n in notes) if (n.hold && double.IsNaN(n.release)) n.hold = false;
 
-            curFloors = floors.Count;
-            string pinTxt; settings.handPins = pinMap.TryGetValue(curFloors, out pinTxt) ? pinTxt : "";
             var plan = new StringBuilder();
             Planner.OptTriBeat = settings.triMode != 2; Planner.OptTriBeatKeep = settings.triMode == 0; Planner.OptTriAccent = settings.triMode == 0;
-            { string triTxt; Planner.TriRanges = triMap.TryGetValue(curFloors, out triTxt) ? triTxt : ""; }
             Planner.OptBeatAutoApply = settings.beatAuto;
             Planner.RepGuard = Math.Max(0, settings.repGuardMs) / 1000.0;
             Planner.RestUnit = settings.restMode >= 1; Planner.OptDirBeat = settings.restMode >= 1; Planner.OptBeatEng = settings.restMode == 2;
             var sch = Planner.Build(notes, settings, pitch, plan);
-            try
-            {
-                File.WriteAllText(Path.Combine(mod.Path, "last_plan.txt"), plan.ToString(), new UTF8Encoding(false));
-                // 평가 엔진: 다 짠 타법에서 한번 볼 만한 자리를 적어 둔다(배정은 바꾸지 않음).
-                try { File.WriteAllText(Path.Combine(mod.Path, "last_check.txt"), PlanEval.Check(notes, settings.oneKeyBpm > 0 ? 60.0 / settings.oneKeyBpm : double.MaxValue, settings.rightMain) + BeatAutoText(), new UTF8Encoding(false)); } catch { }
-                var nb = new StringBuilder();
-                // 오프라인에서 똑같이 다시 돌려 볼 수 있게 반올림 없이 적는다 (홀드 여부·떼는 시각 포함).
-                nb.AppendLine("tile,time_ms,beat_ms,hold,release_ms,dir,pause");
-                foreach (var n in notes)
-                    nb.Append(n.tile).Append(',').Append((n.t * 1000).ToString("R", CultureInfo.InvariantCulture))
-                      .Append(',').Append((n.beat * 1000).ToString("R", CultureInfo.InvariantCulture))
-                      .Append(',').Append(n.hold ? '1' : '0')
-                      .Append(',').Append(n.hold && !double.IsNaN(n.release) ? (n.release * 1000).ToString("R", CultureInfo.InvariantCulture) : "")
-                      .Append(',').Append(double.IsNaN(n.dir) ? "" : n.dir.ToString("0.##", CultureInfo.InvariantCulture))
-                      .Append(',').AppendLine(n.pause > 0 ? n.pause.ToString("0.####", CultureInfo.InvariantCulture) : "");
-                File.WriteAllText(Path.Combine(mod.Path, "last_notes.csv"), nb.ToString(), new UTF8Encoding(false));
-            }
-            catch { }
+            // 100% 기준 노트 스냅샷(피치 스케일링 전에 복사해 백그라운드에서 점검·CSV 생성)
+            var evalNotes = new List<Note>(notes.Count);
+            foreach (var n in notes) evalNotes.Add(new Note { t = n.t, hold = n.hold, release = n.release, tile = n.tile, beat = n.beat, dir = n.dir, pause = n.pause, slot = n.slot, mainHand = n.mainHand });
             // 피치 따라가기: 100% 기준으로 짠 타법의 시간을 실제 피치로 바꾼다(50% 면 전부 2배로 늘어남). 키 배정은 100% 때와 똑같다.
-            // 전체 오프셋은 곡 위치 0 쪽에 따로 더하므로 여기서 늘어나지 않는다. last_notes.csv 는 위에서 100% 기준 시간으로 이미 적었다(다시 돌려 볼 때 같은 결과가 나오게).
+            // 전체 오프셋은 곡 위치 0 쪽에 따로 더하므로 여기서 늘어나지 않는다. last_notes.csv 는 위에서 확보한 100% 기준 스냅샷으로 적는다.
             if (Math.Abs(realPitch - pitch) > 1e-9)
             {
                 double k = pitch / realPitch;
@@ -416,23 +417,48 @@ namespace FingerLab
                 if (sch.rowT != null) for (int q = 0; q < sch.rowT.Length; q++) sch.rowT[q] *= k;
                 pitch = realPitch; sch.pitch = realPitch;
             }
-            // 키 타이밍 기록: 짠 타법 전체(어느 키를 언제 누르고 뗄지). KeyViewer/viewer.html 로 불러 레이닝으로 본다.
-            // 시각은 계획 값(Note.down/up) 그대로라 렉과 상관없다. 메인 스레드에서는 값만 복사하고, 글자 조립·파일 쓰기는 백그라운드에서.
-            try
-            {
-                var meta = LogMeta(floors.Count, start, pitch);
-                var rows = KeyLog.Snapshot(notes, meta.rightMain);
-                KeyLog.WriteLater(Path.Combine(mod.Path, "last_keys.csv"), () => KeyLog.PlanCsv(rows, meta));
-            }
-            catch { }
             sch.level = lm;
             sch.floorCount = floors.Count;
             Engine.sent = 0; Engine.dropped = 0;
             if (Native.IsMac && !AsyncInputManager.isActive) mod.Logger.Log("경고: 비동기 입력이 꺼져 있어 맥에서는 매크로 키가 게임에 들어가지 않습니다");
             mod.Logger.Log($"타법 시작: 타격 {sch.notes}개");
             sumSch = sch;
+            cachedSch = sch; cachedKey = cacheKey;
             Engine.schedule = sch;
             status = sch.summary;
+            // 파일 쓰기·점검은 모두 백그라운드에서 수행해 레벨 시작 직후 메인 스레드 멈춤을 막는다.
+            try
+            {
+                string planPath = Path.Combine(mod.Path, "last_plan.txt");
+                string planStr = plan.ToString();
+                KeyLog.WriteLater(planPath, () => planStr);
+
+                string checkPath = Path.Combine(mod.Path, "last_check.txt");
+                double sOneLim = settings.oneKeyBpm > 0 ? 60.0 / settings.oneKeyBpm : double.MaxValue;
+                bool rMain = settings.rightMain;
+                string autoTxt = BeatAutoText();
+                KeyLog.WriteLater(checkPath, () => PlanEval.Check(evalNotes, sOneLim, rMain) + autoTxt);
+
+                string notesPath = Path.Combine(mod.Path, "last_notes.csv");
+                KeyLog.WriteLater(notesPath, () =>
+                {
+                    var nb = new StringBuilder(64 + evalNotes.Count * 48);
+                    nb.AppendLine("tile,time_ms,beat_ms,hold,release_ms,dir,pause");
+                    foreach (var n in evalNotes)
+                        nb.Append(n.tile).Append(',').Append((n.t * 1000).ToString("R", CultureInfo.InvariantCulture))
+                          .Append(',').Append((n.beat * 1000).ToString("R", CultureInfo.InvariantCulture))
+                          .Append(',').Append(n.hold ? '1' : '0')
+                          .Append(',').Append(n.hold && !double.IsNaN(n.release) ? (n.release * 1000).ToString("R", CultureInfo.InvariantCulture) : "")
+                          .Append(',').Append(double.IsNaN(n.dir) ? "" : n.dir.ToString("0.##", CultureInfo.InvariantCulture))
+                          .Append(',').AppendLine(n.pause > 0 ? n.pause.ToString("0.####", CultureInfo.InvariantCulture) : "");
+                    return nb.ToString();
+                });
+
+                var meta = LogMeta(floors.Count, start, pitch);
+                var rows = KeyLog.Snapshot(notes, meta.rightMain);
+                KeyLog.WriteLater(Path.Combine(mod.Path, "last_keys.csv"), () => KeyLog.PlanCsv(rows, meta));
+            }
+            catch { }
         }
 
 

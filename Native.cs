@@ -46,9 +46,11 @@ namespace FingerLab
                    || vk == 0xA3 || vk == 0xA5 || vk == 0x5B || vk == 0x5C;
         }
 
-        public static void Send(ushort vk, bool up)
+        public static void Send(ushort vk, bool up) => Send(vk, up, 0);
+
+        public static void Send(ushort vk, bool up, long targetTick)
         {
-            if (IsMac) { Mac.Send(vk, up); return; }
+            if (IsMac) { Mac.Send(vk, up, targetTick); return; }
             var arr = new INPUT[1];
             arr[0].type = 1;
             arr[0].u.ki.wVk = vk;
@@ -161,10 +163,12 @@ namespace FingerLab
         /// <summary>맥에서 보낼 수 있는 키인지.</summary>
         public static bool Supports(ushort vk) => (resolved ?? Keys).ContainsKey(vk);
 
+        public static long DomainShift;
+
         /// <summary>이벤트를 만들기만 해서 값이 제대로 읽히는지 적는다(발생시키지 않음).</summary>
         public static string SelfCheck()
         {
-            var ev = Make(0x22, false, out _);   // PgDn
+            var ev = Make(0x22, false, 0, out _);   // PgDn
             return $"{ev.Label}({ev.Key}) {ev.Type}, 시각차 {(ev.GetTimeInTicks() - Clock.Now) / 10000.0:0.0}ms";
         }
 
@@ -189,10 +193,12 @@ namespace FingerLab
             return diff.Count == 0 ? "키 번호 표 일치" : "네이티브 키 번호로 바꿈: " + string.Join(", ", diff);
         }
 
-        private static SkyHook.SkyHookEvent Make(ushort vk, bool up, out bool ok)
+        private static SkyHook.SkyHookEvent Make(ushort vk, bool up, long targetTick, out bool ok)
         {
             ok = (resolved ?? Keys).TryGetValue(vk, out var k);
-            long ticks = Clock.Now - EpochTicks;
+            long now = Clock.Now;
+            long ts = (targetTick > 0 && targetTick < now ? targetTick : now) + DomainShift;
+            long ticks = ts - EpochTicks;
             var raw = new RawEvent
             {
                 TimeSec = ticks / 10000000,
@@ -204,9 +210,9 @@ namespace FingerLab
             return *(SkyHook.SkyHookEvent*)&raw;
         }
 
-        public static void Send(ushort vk, bool up)
+        public static void Send(ushort vk, bool up, long targetTick = 0)
         {
-            var ev = Make(vk, up, out bool ok);
+            var ev = Make(vk, up, targetTick, out bool ok);
             if (!ok) return;
             SkyHook.SkyHookManager.KeyUpdated.Invoke(ev);
         }

@@ -100,18 +100,27 @@ namespace FingerLab
                     var ev = sch.ev[sch.idx];
                     long target = Interlocked.Read(ref zeroTick) + (long)(ev.t * 1e7);
                     long rem = target - Clock.Now;
-                    if (rem > 30000) { Thread.Sleep(1); continue; }   // 3ms 넘게 남으면 쉼
-                    if (rem > 0) continue;                              // 마지막 구간은 바쁜 대기
+                    if (Native.IsMac)
+                    {
+                        if (rem > 10000) { Thread.Sleep(rem > 50000 ? 2 : 1); continue; }
+                        if (rem > 0) { Thread.Sleep(1); continue; }   // 바쁜 대기 대신 슬립 (SkyHookEvent 에 예정 시각 target 을 넣어 판정 오차를 없앤다)
+                    }
+                    else
+                    {
+                        if (rem > 30000) { Thread.Sleep(1); continue; }   // 3ms 넘게 남으면 쉼
+                        if (rem > 0) { Thread.SpinWait(20); continue; }    // 마지막 구간은 가벼운 스핀 대기
+                    }
+                    long dropLimit = Native.IsMac ? -2500000 : -800000;
                     lock (gate)
                     {
                         if (schedule != sch) continue;
                         if (ev.up)
                         {
-                            if (pressed.Remove(ev.vk)) Native.Send(ev.vk, true);
+                            if (pressed.Remove(ev.vk)) Native.Send(ev.vk, true, target);
                         }
-                        else if (rem > -800000)   // 80ms 넘게 늦은 누름은 버림
+                        else if (rem > dropLimit)
                         {
-                            if (pressed.Add(ev.vk)) { Native.Send(ev.vk, false); sent++; }
+                            if (pressed.Add(ev.vk)) { Native.Send(ev.vk, false, target); sent++; }
                         }
                         else dropped++;
                         sch.idx++;
