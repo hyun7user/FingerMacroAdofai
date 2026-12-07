@@ -177,7 +177,7 @@ namespace FingerLab
             return d;
         }
         public static bool OptUnsplit = true, OptSwing = true, OptChordBin = true, OptBigAlt = true, OptChordMin = true, OptDefer = true, OptWindow = true, OptBumpSoon = true, OptGrace = true, OptSwingFast = true, OptSwingBack = true, OptFit = true, OptRestMain = true, RestAny = true, OptSwing3 = true, OptSubAlt = false, OptTuplet = true, OptCapSplit = true, OptDrift = true, OptSwNew = true, OptTupS = true, OptSlowBack = true, OptOffPair = true, OptSextS = true, OptRunAnchor = true, OptGrid = true, OptOneOut = true, OptKeepBeat = true, OptLead = true, OptRunTail = true, OptTailKeep = true, OptRunFit = true, OptBackBeat = true, OptChordRun = true, OptWeakMode = true, OptFastMain = true, OptRollHold = true, OptBumpUndo = true; public static int BackMax = 200; public static bool OptCluster = true, OptClusterS = true, OptUnitS = true, OptHoldFree = true, OptMergeNeed = true, OptExcur = true, OptClusterDefer = false; public static double ClusterGap = 0.016, RepEps = 0.0005, HoldRelBlock = 0.03;
-        public static bool OptSingleCut = true; public static double SingleCutPrev = 0.95, SingleCutRoom = 0.92; public static int SingleCutMin = 4, SingleCutPc = 4; public static bool OptSnapFit = true; public static double SnapFitMax = 0.10, SnapFitMin = 0.12; public static int SnapFitK = 4; public static bool OptGraceSplit = true; public static double GraceGap = 0.02, GraceTol = 0.04; public static bool OptStrictGrid = true; public static bool OptSubKeep = true, OptBumpRep = true, BumpRepOne = false, OptGridBack = true, OptClusterEdge = true, OptBlade24 = true, OptTri3 = true, OptOneThumb5 = true, OptThumb2First = true; public static double ThumbHoldRatio = 0.70; public static bool OptStayFit = true, OptBumpAlt = false, OptCapDebt = true, OptRestGrid = true; public static int RestGridN = 6; public static bool RestGridSingle = false, OptAccFix = false, OptRestLead = true, OptGridLock = true; public static double GridLockTol = 0.25, GridLockBreak = 4.5, GridLockFrac = 0.6; public static int GridLockMin = 60, GridLockCount, GridLockMode = 1; public static double GridLockW = 0.45; public static int StayFitN = 6; public static double StayFitTol = 0.06; public static int Tri3Min = 3, Tri3Max = 15; public static int GridBackMax = 64, GridBackMin = 6; public static double ClusterDenseX = 0.85, ClusterDenseRatio = 2.2; public static bool OptBusyMerge = true; public static int BusyPrev = 2; public static double BusyStop = 0.18; public static bool OptThumbCluster = true, OptBlade6 = true; public static double ThumbClusterGap = 0.025, ThumbClusterRatio = 1.9, ThumbClusterAfter = 1.4, Blade6Slow = 1.5; public static double SingleCutNear = 0.67; public static int ClusterMin = 3; public static int FitMode = 7; public static double KeepTol = 0.05, SwingMax = 6; public static bool OptRunFitNext = true, OptTwoSlotFit = true;
+        public static bool OptSingleCut = true; public static double SingleCutPrev = 0.95, SingleCutRoom = 0.92; public static int SingleCutMin = 4, SingleCutPc = 4; public static bool OptSnapFit = true; public static double SnapFitMax = 0.10, SnapFitMin = 0.12; public static int SnapFitK = 4; public static bool OptGraceSplit = true; public static double GraceGap = 0.02, GraceTol = 0.04; public static bool OptStrictGrid = true; public static bool OptSubKeep = true, OptBumpRep = true, BumpRepOne = false, OptGridBack = true, OptClusterEdge = true, OptBlade24 = true, OptTri3 = true, OptOneThumb5 = true, OptThumb2First = true; public static double ThumbHoldRatio = 0.70; public static bool OptStayFit = true, OptBumpAlt = false, OptCapDebt = true, OptRestGrid = true; public static int RestGridN = 6; public static bool RestGridSingle = false, OptAccFix = false, OptRestLead = true, OptGridLock = true; public static double GridLockTol = 0.25, GridLockBreak = 4.5, GridLockFrac = 0.6; public static int GridLockMin = 60, GridLockCount, GridLockMode = 1; public static double GridLockW = 0.45; public static int StayFitN = 6; public static double StayFitTol = 0.06; public static int Tri3Min = 3, Tri3Max = 15; public static int GridBackMax = 64, GridBackMin = 6; public static double ClusterDenseX = 0.85, ClusterDenseRatio = 2.2; public static bool OptBusyMerge = true; public static int BusyPrev = 2; public static double BusyStop = 0.18; public static bool OptThumbCluster = true, OptBlade6 = true; public static double ThumbClusterGap = 0.025, ThumbClusterRatio = 1.9, ThumbClusterAfter = 1.4, Blade6Slow = 1.5; public static double SingleCutNear = 0.67; public static int ClusterMin = 3; public static int FitMode = 7; public static double KeepTol = 0.05, SwingMax = 6; public static bool OptRunFitNext = true, OptTwoSlotFit = true, OptTailToEmpty = true;
         private static bool[] tupSkipG;   // 묶음 번호 → 1+2 로 칠 3타 셋잇단에 속함
         private static double lastTupS;   // Target 이 본 5잇단·7잇단 뭉치의 길이(뭉치 하나 = 한 칸으로 볼 때의 칸 길이). 없으면 0
 
@@ -2280,6 +2280,40 @@ namespace FingerLab
                     if (pc >= SingleCutPc) continue;                                                                    // 앞 칸이 이미 네 손가락을 다 쓰면 옮긴 낱개를 엄지가 혼자 치게 된다 → 옮기지 않는다
                     if (StatLog != null) StatLog.Add(notes[sa + 1].tile + " singlecut");
                     notes[sa].slot = sl - 1; relBreak[sa] = !near;
+                }
+            }
+
+            // 2-0e) 빈 다음 칸 채우기: 칸의 끝자락(0.80칸 이상, 앞 덩어리와 sMin 이상 떨어짐)에 꼬리 덩어리가 붙어 있고
+            //       바로 다음 칸(반대손)이 비어 있으면, 그 꼬리만 빈 다음 칸으로 옮겨 한 손 3타+빈 칸(예: 3011) 대신 교대(2111)로 친다.
+            if (OptTailToEmpty)
+            {
+                for (int sa = 0; sa < N; )
+                {
+                    int sl = notes[sa].slot, sb = sa;
+                    while (sb + 1 < N && notes[sb + 1].slot == sl) sb++;
+                    if (sb + 1 < N && notes[sb + 1].slot >= sl + 2 && tup[sa] == 0)
+                    {
+                        int tb = sb; while (tb > sa && gOf[tb - 1] == gOf[sb]) tb--;
+                        double seg = segS[sa];
+                        if (tb > sa && tup[tb] == 0 && seg > 0
+                            && (notes[tb].t - notes[sa].t) / seg >= 0.80
+                            && notes[tb].t - notes[sa].t >= sMin * 0.999
+                            && notes[tb].t - notes[tb - 1].t >= 0.5 * seg
+                            && notes[sb + 1].t - notes[sb].t >= 0.5 * seg)
+                        {
+                            bool ok = true;
+                            for (int q = sa - 1; ok && q >= 0 && notes[tb].t - notes[q].t < minRepeat; q--)
+                                if (((notes[q].slot ^ (sl + 1)) & 1) == 0) ok = false;
+                            for (int q = sb + 1; ok && q < N && notes[q].t - notes[sb].t < minRepeat; q++)
+                                if (((notes[q].slot ^ (sl + 1)) & 1) == 0) ok = false;
+                            if (ok)
+                            {
+                                for (int q = tb; q <= sb; q++) notes[q].slot = sl + 1;
+                                if (StatLog != null) StatLog.Add(notes[tb].tile + " tail2empty");
+                            }
+                        }
+                    }
+                    sa = sb + 1;
                 }
             }
 
