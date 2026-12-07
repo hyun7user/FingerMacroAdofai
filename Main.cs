@@ -160,6 +160,26 @@ namespace FingerLab
             return true;
         }
 
+        // 채보 내용 요약값: 타일 수가 같아도 각도·속도·쉼·홀드·자동 타일이 바뀌면 달라진다(에디터에서 채보를 고친 뒤 옛 타법을 다시 쓰지 않게 캐시 키에 넣는다).
+        private static ulong ChartSig(List<scrFloor> floors)
+        {
+            ulong h = 1469598103934665603UL;
+            try
+            {
+                unchecked
+                {
+                    for (int i = 0; i < floors.Count; i++)
+                    {
+                        var f = floors[i];
+                        h = (h ^ (ulong)BitConverter.DoubleToInt64Bits(f.entryTime)) * 1099511628211UL;
+                        h = (h ^ (ulong)(long)(f.holdLength + 2) ^ (f.midSpin ? 0x10000UL : 0UL) ^ (f.auto ? 0x20000UL : 0UL)) * 1099511628211UL;
+                    }
+                }
+            }
+            catch { return 0; }
+            return h;
+        }
+
         private static Schedule sumSch, cachedSch;
         private static string cachedKey;
 
@@ -170,7 +190,7 @@ namespace FingerLab
             long d = t - Clock.Now;
             domainShift = (long)Math.Round((double)d / Q) * Q;
 #if !VIEWONLY
-            Mac.DomainShift = domainShift;
+            Native.MacDomainShift = domainShift;
 #endif
             if (InputRec.Active) { try { InputRec.Sky(ev, t - domainShift); } catch { } }
         }
@@ -337,7 +357,7 @@ namespace FingerLab
             curFloors = floors.Count;
             string pinTxt; settings.handPins = pinMap.TryGetValue(curFloors, out pinTxt) ? pinTxt : "";
             string triTxt; Planner.TriRanges = triMap.TryGetValue(curFloors, out triTxt) ? triTxt : "";
-            string cacheKey = $"{curFloors}|{start}|{realPitch:R}|{settings.pitchKeep}|{settings.rightMain}|{settings.rightFingers}|{settings.rightAdd}|{settings.rightSeq7}|{settings.rightSeq8}|{settings.leftFingers}|{settings.leftThumbs}|{settings.left14}|{settings.left16}|{settings.baseMaxBpm:R}|{settings.oneKeyBpm:R}|{settings.burstBpm:R}|{settings.fixedSlotBpm:R}|{settings.maxChord}|{settings.maxSubRun}|{settings.minRepeatMs:R}|{settings.holdMs:R}|{settings.repGuardMs:R}|{settings.triMode}|{settings.restMode}|{settings.beatAuto}|{pinTxt}|{triTxt}";
+            string cacheKey = $"{curFloors}|{ChartSig(floors)}|{start}|{realPitch:R}|{settings.pitchKeep}|{settings.rightMain}|{settings.rightFingers}|{settings.rightAdd}|{settings.rightSeq7}|{settings.rightSeq8}|{settings.leftFingers}|{settings.leftThumbs}|{settings.left14}|{settings.left16}|{settings.baseMaxBpm:R}|{settings.oneKeyBpm:R}|{settings.burstBpm:R}|{settings.fixedSlotBpm:R}|{settings.maxChord}|{settings.maxSubRun}|{settings.minRepeatMs:R}|{settings.holdMs:R}|{settings.repGuardMs:R}|{settings.triMode}|{settings.restMode}|{settings.beatAuto}|{pinTxt}|{triTxt}";
             if (settings.jitterMs == 0 && cachedSch != null && cachedSch.level == (object)lm && cachedKey == cacheKey)
             {
                 cachedSch.idx = 0;
@@ -357,7 +377,7 @@ namespace FingerLab
             try
             {
                 int mPrev = 0, mCur = 0, tot = 0;
-                for (int i = 1; i < floors.Count && tot < 64; i++)
+                for (int i = 1; i < floors.Count; i++)
                 {
                     Vector3 dp = floors[i].transform.position - floors[i - 1].transform.position;
                     if (dp.sqrMagnitude < 1e-4f) continue;
@@ -423,7 +443,8 @@ namespace FingerLab
             if (Native.IsMac && !AsyncInputManager.isActive) mod.Logger.Log("경고: 비동기 입력이 꺼져 있어 맥에서는 매크로 키가 게임에 들어가지 않습니다");
             mod.Logger.Log($"타법 시작: 타격 {sch.notes}개");
             sumSch = sch;
-            cachedSch = sch; cachedKey = cacheKey;
+            // 흔들림이 든 스케줄은 캐시에 넣지 않는다(흔들림을 0으로 되돌린 뒤에도 흔들린 타법이 다시 쓰이지 않게).
+            if (settings.jitterMs == 0) { cachedSch = sch; cachedKey = cacheKey; } else { cachedSch = null; cachedKey = null; }
             Engine.schedule = sch;
             status = sch.summary;
             // 파일 쓰기·점검은 모두 백그라운드에서 수행해 레벨 시작 직후 메인 스레드 멈춤을 막는다.

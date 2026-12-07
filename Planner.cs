@@ -782,12 +782,164 @@ namespace FingerLab
         private static HashSet<int> tupShiftIdx;     // 다시 짤 때 머리를 한 타 뒤로 잡는 셋잇단 줄(줄의 첫 타격 번호): 첫 타격이 끼움음이라 앞 타격의 칸에 붙어 버린 줄
         private static List<int> tupShiftOut;        // 이번에 그렇게 붙어 버린 줄
         public static bool OptTupRetry = true, OptBeatAuto = true, OptBeatAutoApply = false; public static List<string> BeatAutoFound = new List<string>(); public static double BeatAutoGap = 12, BeatAutoHit = 0.5, BeatAutoDense = 2.5, BeatAutoOdd = 0.55, BeatAutoIrr = 0.35, BeatAutoAng = 0.4; public static int BeatAutoLag = 16; public static int BeatAutoFlips = 6; public static int TupRetryCount;
+        // ── 새 규칙 검증 ──
+        // 박자 유지 확장(OptRunFitNext, OptTwoSlotFit)과 꼬리 옮기기(OptTailToEmpty)는 걸린 자리만 고치려는 규칙인데, 걸음 단계의 칸이 달라지면
+        // 뒤 단계(박 고정 자동 판정, 박 엔진)가 그 구간을 다르게 본다: 박 고정이 풀리거나(Cursed Metamorph 1551~2188, One One 1524~1617, 1KXYZ∅ 3821~3994),
+        // 뒤쪽 손이 길게 뒤집힌다. 그래서 이 규칙들이 한 번이라도 걸렸으면 "규칙 없이 짠 기준 판"과 견줘 보고, 아래에 해당하는 자리만 규칙을 빼고 다시 짠다.
+        //   ① 그 자리가 든 박 고정 구간이 기준 판과 다르고(생기거나 없어지거나 범위가 바뀜), 박자 유지가 걸렸거나 그 구간의 나쁜 자리가 기준 판보다 많다
+        //   ② 그 자리부터 손이 달라진 구간에서 "치기 나쁜 자리"(같은 손 90ms 재타, 12ms 안 갈림)가 기준 판보다 많다
+        //   ③ 꼬리 옮기기인데 뒤쪽 손이 GuardFlip 타(두 마디쯤) 넘게 달라진다(꼬리 정리가 아니라 박을 뒤집은 것)
+        // 규칙이 걸리지 않는 맵은 한 번만 짠다. 검사 2026-12-07.
+        public static bool OptNewGuard = true; public static int GuardFlip = 32, GuardRounds = 3; public static int GuardVetoCount;
+        private static HashSet<int> guardSkip;      // 새 규칙을 쓰지 않을 타격 번호
+        private static bool guardAllOff;            // 기준 판: 새 규칙을 전부 뺌
+        private static List<int[]> guardOut;        // 이번 판에서 새 규칙이 걸린 자리 {타격 번호, 종류(0 = 박자 유지, 1 = 꼬리 옮기기)}
+        private static int RoughAt(int[] slot, bool[] main, List<Note> notes, int a, int b)
+        {
+            int bad = 0;
+            for (int q = Math.Max(1, a); q <= b && q < notes.Count; q++)
+            {
+                double g = notes[q].t - notes[q - 1].t;
+                bool newRow = slot[q] != slot[q - 1] || main[q] != main[q - 1];
+                if (newRow && main[q] == main[q - 1] && g < 0.090) bad++;
+                if (main[q] != main[q - 1] && g < 0.012) bad++;
+            }
+            return bad;
+        }
+        public static Schedule Build(List<Note> notes, Settings s, double pitch, StringBuilder plan)
+        {
+            guardSkip = null; guardAllOff = false; GuardVetoCount = 0;
+            try
+            {
+                int planLen = plan != null ? plan.Length : 0, statLen = StatLog != null ? StatLog.Count : 0, repLen = BeatReport != null ? BeatReport.Count : 0;
+                var sch = BuildFull(notes, s, pitch, plan);
+                var sites = guardOut;
+                if (!OptNewGuard || sites == null || sites.Count == 0) return sch;
+                int N = notes.Count;
+                // 지금 판(새 규칙 포함)을 통째로 보관한다: 되돌릴 자리가 없으면 이것을 그대로 쓴다.
+                var keepNotes = new Note[N];
+                for (int q = 0; q < N; q++) { var n = notes[q]; keepNotes[q] = new Note { t = n.t, hold = n.hold, release = n.release, tile = n.tile, beat = n.beat, dir = n.dir, pause = n.pause, slot = n.slot, mainHand = n.mainHand, vk = n.vk, down = n.down, up = n.up }; }
+                string keepPlan = plan != null ? plan.ToString(planLen, plan.Length - planLen) : null;
+                var keepStat = StatLog != null ? StatLog.GetRange(statLen, StatLog.Count - statLen) : null;
+                var keepRep = BeatReport != null ? BeatReport.GetRange(repLen, BeatReport.Count - repLen) : null;
+                var keepFound = new List<string>(BeatAutoFound); int keepTup = TupRetryCount; var keepSch = sch;
+                Action trim = () =>
+                {
+                    if (plan != null) plan.Length = planLen;
+                    if (StatLog != null && StatLog.Count > statLen) StatLog.RemoveRange(statLen, StatLog.Count - statLen);
+                    if (BeatReport != null && BeatReport.Count > repLen) BeatReport.RemoveRange(repLen, BeatReport.Count - repLen);
+                };
+                // 기준 판: 새 규칙 없이
+                trim(); guardAllOff = true; BuildFull(notes, s, pitch, plan); guardAllOff = false;
+                var slotR = new int[N]; var mainR = new bool[N];
+                for (int q = 0; q < N; q++) { slotR[q] = notes[q].slot; mainR[q] = notes[q].mainHand; }
+                var foundR = new HashSet<string>(BeatAutoFound);
+                var slotA = new int[N]; var mainA = new bool[N];
+                for (int q = 0; q < N; q++) { slotA[q] = keepNotes[q].slot; mainA[q] = keepNotes[q].mainHand; }
+                var foundA = keepFound; bool current = false;   // current: notes 에 든 것이 견주는 판(A)인가
+                var veto = new HashSet<int>();
+                for (int round = 0; round < GuardRounds; round++)
+                {
+                    var add = new List<int>();
+                    // ① 박 고정 구간이 기준 판과 다른 곳: 그 구간의 나쁜 자리가 기준 판보다 많을 때만 구간 안의 자리를 되돌린다.
+                    //    꼬리 옮기기만 걸린 구간은 같거나 적으면 새 규칙 쪽을 그대로 두고(SNS my beloved 3352~3639: 꼬리 옮기기로 3478·3586 이 풀리는 대신 박 고정이 빠짐, 나쁜 자리 수는 같음),
+                    //    그 구간 안의 차이는 ②·③에서 다시 따지지 않는다.
+                    var diff = new List<int[]>();
+                    var setA = new HashSet<string>(foundA);
+                    foreach (string f in foundA) if (!foundR.Contains(f)) { var d = ParseLockRange(f); if (d != null) diff.Add(d); }
+                    foreach (string f in foundR) if (!setA.Contains(f)) { var d = ParseLockRange(f); if (d != null) diff.Add(d); }
+                    diff.Sort((x, y) => x[0].CompareTo(y[0]));
+                    var spans = new List<int[]>();   // {첫 타격, 끝 타격, 기준 판보다 나쁜가}
+                    for (int k = 0; k < diff.Count; k++)
+                    {
+                        int ta = diff[k][0], tb2 = diff[k][1];
+                        while (k + 1 < diff.Count && diff[k + 1][0] <= tb2) { k++; if (diff[k][1] > tb2) tb2 = diff[k][1]; }
+                        int ia = 0; while (ia < N && notes[ia].tile < ta) ia++;
+                        int ib = ia; while (ib + 1 < N && notes[ib + 1].tile <= tb2) ib++;
+                        if (ia >= N) continue;
+                        int a0 = Math.Max(1, ia - 8), b0 = Math.Min(N - 1, ib + 16);
+                        bool worse = RoughAt(slotA, mainA, notes, a0, b0) > RoughAt(slotR, mainR, notes, a0, b0);
+                        // 박자 유지가 걸린 구간은 나쁜 자리 수와 상관없이 되돌린다: 박 고정 자동 판정은 걸음 단계의 칸이 박과 어긋났다 맞았다 하는 횟수를 보는데,
+                        // 박자 유지가 그 흔적을 지워 판정 자체를 못 하게 만든 것이다(Cursed Metamorph 1835~2009: 나쁜 자리 수는 같아도 박 고정이 풀림).
+                        foreach (var st in sites) if (st[1] == 0 && st[0] >= a0 - 8 && st[0] <= b0) worse = true;
+                        spans.Add(new[] { a0, b0, worse ? 1 : 0 });
+                        if (!worse) continue;
+                        bool any = false; int prevSite = -1;
+                        foreach (var st in sites)
+                        {
+                            if (veto.Contains(st[0])) continue;
+                            if (st[0] >= a0 - 8 && st[0] <= b0) { add.Add(st[0]); any = true; }
+                            else if (st[0] < a0 && st[0] > prevSite) prevSite = st[0];
+                        }
+                        if (!any && prevSite >= 0) add.Add(prevSite);   // 구간 안에 걸린 자리가 없으면 바로 앞의 자리
+                    }
+                    // ③ 꼬리 옮기기: 그 자리부터 손이 달라진 타격 수(8타 넘게 같아지면 끝)가 GuardFlip 을 넘으면 되돌린다.
+                    foreach (var st in sites)
+                    {
+                        if (st[1] != 1 || veto.Contains(st[0]) || add.Contains(st[0])) continue;
+                        bool inSpan = false; foreach (var sp in spans) if (st[0] >= sp[0] && st[0] <= sp[1]) inSpan = true;
+                        if (inSpan) continue;
+                        int same = 0, nd = 0;
+                        for (int q = st[0]; q < N && q < st[0] + 1024; q++) { if (mainA[q] != mainR[q]) { same = 0; nd++; } else if (++same > 8) break; }
+                        if (nd >= GuardFlip) add.Add(st[0]);
+                    }
+                    // ② 손이 달라진 구간마다(8타 넘게 같아지면 끝) 나쁜 자리 수를 견준다. 기준 판보다 많으면 그 구간 앞에서 가장 가까운 자리를 되돌린다
+                    //    (박 엔진을 거쳐 멀리 떨어진 구간이 뒤집히는 경우도 있어서, 자리 근처만 보지 않고 달라진 구간을 전부 본다).
+                    for (int q = 0; q < N; )
+                    {
+                        if (mainA[q] == mainR[q]) { q++; continue; }
+                        int ra = q, re = q, same = 0;
+                        for (q = ra + 1; q < N; q++) { if (mainA[q] != mainR[q]) { re = q; same = 0; } else if (++same > 8) break; }
+                        bool inSpan = false; foreach (var sp in spans) if (ra <= sp[1] && re >= sp[0]) inSpan = true;
+                        if (inSpan) continue;
+                        int a0 = Math.Max(1, ra - 8), b0 = Math.Min(N - 1, re + 8);
+                        if (RoughAt(slotA, mainA, notes, a0, b0) <= RoughAt(slotR, mainR, notes, a0, b0)) continue;
+                        int best = -1, next = -1;
+                        foreach (var st in sites)
+                        {
+                            if (veto.Contains(st[0]) || add.Contains(st[0])) continue;
+                            if (st[0] <= re) { if (st[0] > best) best = st[0]; } else if (next < 0 || st[0] < next) next = st[0];
+                        }
+                        if (best < 0) best = next;
+                        if (best >= 0) add.Add(best);
+                    }
+                    if (add.Count == 0) break;
+                    foreach (int x in add) veto.Add(x);
+                    trim(); guardSkip = veto; sch = BuildFull(notes, s, pitch, plan); current = true;
+                    if (StatLog != null) foreach (int x in add) StatLog.Add(notes[x].tile + " guardveto");
+                    sites = guardOut ?? new List<int[]>();
+                    for (int q = 0; q < N; q++) { slotA[q] = notes[q].slot; mainA[q] = notes[q].mainHand; }
+                    foundA = new List<string>(BeatAutoFound);
+                }
+                GuardVetoCount = veto.Count;
+                if (!current)
+                {
+                    // 되돌릴 자리가 없다: 보관해 둔 판을 되살린다.
+                    trim();
+                    for (int q = 0; q < N; q++) { var n = notes[q]; var k = keepNotes[q]; n.t = k.t; n.hold = k.hold; n.release = k.release; n.slot = k.slot; n.mainHand = k.mainHand; n.vk = k.vk; n.down = k.down; n.up = k.up; }
+                    if (plan != null) plan.Append(keepPlan);
+                    if (StatLog != null) StatLog.AddRange(keepStat);
+                    if (BeatReport != null) BeatReport.AddRange(keepRep);
+                    BeatAutoFound = keepFound; TupRetryCount = keepTup; sch = keepSch;
+                }
+                return sch;
+            }
+            finally { guardSkip = null; guardAllOff = false; guardOut = null; }
+        }
+        private static int[] ParseLockRange(string f)
+        {
+            // "a-b:박"
+            int c = f.IndexOf(':'); string r = c >= 0 ? f.Substring(0, c) : f; int d = r.IndexOf('-', 1);
+            int a, b; if (d < 0 || !int.TryParse(r.Substring(0, d), out a) || !int.TryParse(r.Substring(d + 1), out b)) return null;
+            return new[] { a, b };
+        }
+
         /// <summary>
         /// 타법을 짠다. 1+2 로 칠 셋잇단 가운데 "머리 = 주손"을 만들 수 없는 것(바로 앞 칸이 주손이고 90ms 안에 붙어 있음)이 나오면
         /// 그 셋잇단만 표시를 빼고 처음부터 다시 짠다(최대 2번): 그 자리는 예전처럼 한 묶음씩 번갈아 치고, 뒤쪽 손도 예전 그대로다.
         /// 손은 다 짠 뒤에야 알 수 있어서 이렇게 두 번 돈다. 검사 2026-12-07.
         /// </summary>
-        public static Schedule Build(List<Note> notes, Settings s, double pitch, StringBuilder plan)
+        private static Schedule BuildFull(List<Note> notes, Settings s, double pitch, StringBuilder plan)
         {
             // 앞 판이 중간에 예외로 끝났더라도 그 판의 박 고정 시도 구간·후보(다른 맵의 타일 번호)가 이번 판에 섞이지 않게 먼저 비운다.
             beatForce = null; beatCandOut = null;
@@ -872,6 +1024,7 @@ namespace FingerLab
 
         private static Schedule BuildCore(List<Note> notes, Settings s, double pitch, StringBuilder plan)
         {
+            guardOut = new List<int[]>();
             var rightH = new Hand(s.rightFingers, s.rightAdd, s.rightSeq7, s.rightSeq8);
             var leftH = new Hand(s.leftFingers, s.leftThumbs, s.left14, s.left16);
             if (leftH.all.Count == 0) leftH = rightH;
@@ -1588,7 +1741,9 @@ namespace FingerLab
                         double kq = lastMode > 0 ? sFresh / lastMode : 0; int kn = (int)Math.Round(kq);
                         // 정수로 안 나뉘는 간격이라도(예: 75ms 칸에 22.5ms 연타), 같은 간격으로 이어지는 토막 전체의 길이가 딱 반 칸의 배수이고 4칸 이하면
                         // 박자 안에서 각도로만 빠르기를 바꾼 짧은 토막이다(끝나면 다시 박에 맞아떨어짐): 이때도 칸을 유지한다.
-                        bool runFit = false;
+                        bool runFit = false, runFitOld = false;
+                        // 검증(Build)에서 되돌린 자리이거나 기준 판을 짜는 중이면 새 박자 유지 규칙(RunFitNext, TwoSlotFit)을 쓰지 않는다.
+                        bool guardOff = guardAllOff || (guardSkip != null && guardSkip.Contains(i));
                         if (OptRunFit && lastMode > 0 && kq > 2.9 && kq <= handCap + 0.5)
                         {
                             int ra = i, rb = i;
@@ -1596,8 +1751,9 @@ namespace FingerLab
                             while (rb + 1 < N && rb - i < 32 && Math.Abs(Math.Log((notes[rb + 1].t - notes[rb].t) / lastMode)) < 0.05) rb++;
                             double span = notes[rb].t - notes[ra].t, hq = span / (sFresh / 2);
                             runFit = rb - ra >= 3 && hq <= 8.1 && Math.Round(hq) >= 1 && Math.Abs(hq - Math.Round(hq)) < 0.03 * Math.Round(hq);
+                            runFitOld = runFit;
                             // 원호 끝 타격 다음의 착지 타격(rb + 1)까지 포함한 길이가 반 칸 배수인 짧은 토막(예: 165도 7타 + 285도 착지 1타 = 2칸)도 같다.
-                            if (!runFit && OptRunFitNext && rb - ra >= 3 && rb + 1 < N && notes[rb + 1].t - notes[rb].t < sFresh)
+                            if (!runFit && OptRunFitNext && !guardOff && rb - ra >= 3 && rb + 1 < N && notes[rb + 1].t - notes[rb].t < sFresh)
                             {
                                 double span2 = notes[rb + 1].t - notes[ra].t, hq2 = span2 / (sFresh / 2);
                                 runFit = hq2 <= 8.1 && Math.Round(hq2) >= 1 && Math.Abs(hq2 - Math.Round(hq2)) < 0.03 * Math.Round(hq2);
@@ -1606,7 +1762,7 @@ namespace FingerLab
                         // 비정수 각도 연타(예: 165도 회전) 때문에 손속을 늦추면(c > sFresh) 박자와 어긋나 7~8키가 될 때,
                         // 두 칸 주기가 정수 타격으로 맞아떨어지고(5·4 / 4·3 교대) 큰 손도 6키 이하(handCap - 2)이면 기존 손속을 유지한다.
                         int m2 = (int)Math.Round(2 * kq);
-                        bool twoSlotFit = OptTwoSlotFit && c > sFresh && lastMode > 0 && kq > 2.9
+                        bool twoSlotFit = OptTwoSlotFit && !guardOff && c > sFresh && lastMode > 0 && kq > 2.9
                             && (m2 + 1) / 2 <= Math.Max(4, handCap - 2) && Math.Abs(m2 / kq - 2.0) <= Tol;
                         bool keepBeat = OptKeepBeat && take && !tripRaw && !forced && !slowSection && !tupFit && !fromOne && !oneKeyHit && !sOneKey
                             && lastMode > 0 && lastMode < sMin * 0.999 && (((kn == 5 || kn == 7) && kn <= handCap && Math.Abs(kq - kn) < KeepTol * kn) || runFit || twoSlotFit)
@@ -1620,6 +1776,8 @@ namespace FingerLab
                         if (keepBeat)
                         {
                             take = false; keptAt = i; if (StatLog != null) StatLog.Add(notes[i].tile + " keepbeat");
+                            // 예전 조건(5·7타 칸, 반 칸 배수 토막)으로는 유지되지 않았을 자리: 새 규칙이 건 자리로 적어 둔다(Build 가 결과를 견줘 본다).
+                            if (guardOut != null && !runFitOld && !((kn == 5 || kn == 7) && kn <= handCap && Math.Abs(kq - kn) < KeepTol * kn)) guardOut.Add(new[] { i, 0 });
                             // 그 연타가 여기서 시작하는가: 바로 앞 간격이 연타 간격보다 길다(더 짧으면 꾸밈음이 붙은 것이지 시작이 아니다).
                             keptRun = t - notes[i - 1].t > 1.05 * lastMode;
                             // 비정수 2칸 주기 회전 중에는 s0 스냅으로 박자가 표류하지 않게 정확한 칸 길이로만 전진한다.
@@ -2351,10 +2509,12 @@ namespace FingerLab
                                 if (((notes[q].slot ^ (sl + 1)) & 1) == 0) ok = false;
                             for (int q = sb + 1; ok && q < N && notes[q].t - notes[sb].t < minRepeat; q++)
                                 if (((notes[q].slot ^ (sl + 1)) & 1) == 0) ok = false;
+                            if (ok && (guardAllOff || (guardSkip != null && guardSkip.Contains(tb)))) ok = false;
                             if (ok)
                             {
                                 for (int q = tb; q <= sb; q++) notes[q].slot = sl + 1;
                                 if (StatLog != null) StatLog.Add(notes[tb].tile + " tail2empty");
+                                if (guardOut != null) guardOut.Add(new[] { tb, 1 });
                             }
                         }
                     }

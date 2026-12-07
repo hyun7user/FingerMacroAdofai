@@ -11,6 +11,8 @@ namespace FingerLab
     internal static class Native
     {
         public static readonly bool IsMac = Environment.OSVersion.Platform == PlatformID.Unix || Environment.OSVersion.Platform == PlatformID.MacOSX;
+        /// <summary>SkyHook 키 이벤트 시각과 모드 시계의 차이(맥 입력에서 씀). Mac 클래스가 아니라 여기 둔다: 윈도우에서 키 이벤트마다 Mac 의 키 표 초기화를 건드리지 않게.</summary>
+        public static long MacDomainShift;
 
 #if !VIEWONLY
         [StructLayout(LayoutKind.Sequential)]
@@ -163,7 +165,6 @@ namespace FingerLab
         /// <summary>맥에서 보낼 수 있는 키인지.</summary>
         public static bool Supports(ushort vk) => (resolved ?? Keys).ContainsKey(vk);
 
-        public static long DomainShift;
 
         /// <summary>이벤트를 만들기만 해서 값이 제대로 읽히는지 적는다(발생시키지 않음).</summary>
         public static string SelfCheck()
@@ -197,7 +198,7 @@ namespace FingerLab
         {
             ok = (resolved ?? Keys).TryGetValue(vk, out var k);
             long now = Clock.Now;
-            long ts = (targetTick > 0 && targetTick < now ? targetTick : now) + DomainShift;
+            long ts = (targetTick > 0 && targetTick < now ? targetTick : now) + Native.MacDomainShift;
             long ticks = ts - EpochTicks;
             var raw = new RawEvent
             {
