@@ -35,6 +35,7 @@ namespace FingerLab
         public static int LearnMin = 30;                 // 맵에서 배우는 근거: 표본이 이만큼은 있어야 쓴다
         public static double LearnConf = 6, LearnMax = 2.0;   // 확신이 이 이상인 칸만 세고, 배운 무게는 이 범위로 자른다
         public static int Rounds = 2;
+        public static bool OptResWrap = true;
 
         internal class Result
         {
@@ -137,7 +138,10 @@ namespace FingerLab
                 if (Math.Abs(res) <= GridTol) { r.k[u] = kk; r.onGrid[u] = true; o3[0] += 0.5 * res * g; o3[1] = 0; }
                 else
                 {
-                    if (o3[1] > 0 && Math.Abs(res - o3[2]) < 0.12) o3[1]++; else { o3[1] = 1; o3[2] = res; }
+                    // 벗어난 양은 반 칸 근처에서 +0.5 / -0.5 로 부호가 갈린다(딱 반 칸이면 반올림 방향이 칸마다 번갈아 바뀐다). 한 바퀴 돌려서 견준다:
+                    // 그대로 빼면 차이가 1 로 나와 "같은 양만큼 벗어남"으로 세지 못하고, 반 칸 어긋난 구간을 끝내 다시 잡지 못한다.
+                    double dr = res - o3[2]; if (OptResWrap) dr -= Math.Round(dr);
+                    if (o3[1] > 0 && Math.Abs(dr) < 0.12) o3[1]++; else { o3[1] = 1; o3[2] = res; }
                     if (o3[1] >= 3) { o3[0] += res * g; r.k[u] = kk; r.onGrid[u] = true; brk[u] = true; o3[1] = 0; }
                 }
             }
