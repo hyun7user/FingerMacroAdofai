@@ -211,23 +211,36 @@ namespace FingerLab
             return cachedKey == PlanKey(floors, start, realPitch, pinTxt, triTxt);
         }
         // 시작 보류: 타법이 아직 없으면 곡 예약(StartMusic)을 잠깐 붙잡아 두고, 화면 가운데에 "짜는 중"을 띄운 뒤 짜고 나서 예약을 이어 한다.
-        private static bool holding, startBypass; private static int holdFrames; private static scrConductor holdCd; private static Action holdA, holdB;
+        // musicReady: StartMusic 코루틴(StartMusicCo)이 실제 dspTimeSong 을 갱신하고 onSongScheduled 를 부른 뒤에만 참이 된다.
+        // 재시작 직후 카운트다운 첫 프레임에 이전 판의 옛 dspTimeSong 으로 Engine 이 먼저 돌아 앞 타격 수백 개를 늦음 처리해 버리고 죽던 문제 방지.
+        private static bool holding, startBypass, musicReady = true; private static int holdFrames, startGen; private static scrConductor holdCd; private static Action holdA, holdB;
+        private static Action WrapScheduled(Action orig, int gen) => () => { try { orig?.Invoke(); } finally { if (gen == startGen) musicReady = true; } };
         /// <summary>게임이 곡을 예약하기 직전에 불린다. 타법이 준비돼 있으면 그대로 진행하고, 없으면 예약을 미뤄 둔다(OnUpdate 가 짠 뒤 다시 부른다).</summary>
-        public static bool StartMusicPrefix(scrConductor __instance, Action __0, Action __1)
+        public static bool StartMusicPrefix(scrConductor __instance, Action __0, ref Action __1)
         {
             try
             {
-                if (startBypass) return true;
+                if (startBypass)
+                {
+                    int g = ++startGen;
+                    musicReady = false;
+                    Engine.Stop();
+                    __1 = WrapScheduled(__1, g);
+                    return true;
+                }
                 holding = false; holdCd = null; holdA = null; holdB = null;   // 붙잡아 둔 시작이 있는데 게임이 또 시작을 불렀다: 새 호출이 앞의 것을 대신한다(두 번 시작 방지)
-                if (!enabled || settings == null || !settings.auto || settings.jitterMs != 0) return true;
+                int gen = ++startGen;
+                musicReady = false;
+                Engine.Stop();
+                if (!enabled || settings == null || !settings.auto || settings.jitterMs != 0) { __1 = WrapScheduled(__1, gen); return true; }
                 var c = scrController.instance; var lm = scrLevelMaker.instance;
-                if (c == null || !c.gameworld || lm == null || __instance == null || __instance.song == null || lm.listFloors == null || lm.listFloors.Count < 2) return true;
+                if (c == null || !c.gameworld || lm == null || __instance == null || __instance.song == null || lm.listFloors == null || lm.listFloors.Count < 2) { __1 = WrapScheduled(__1, gen); return true; }
                 double p = __instance.song.pitch; if (p <= 0) p = 1;
-                if (PlanCached(c, lm, p)) return true;
+                if (PlanCached(c, lm, p)) { __1 = WrapScheduled(__1, gen); return true; }
                 holdCd = __instance; holdA = __0; holdB = __1; holdFrames = 0; holding = true;
                 return false;
             }
-            catch (Exception ex) { LogOnce("시작 전 타법 준비 오류: " + ex.Message); holding = false; return true; }
+            catch (Exception ex) { LogOnce("시작 전 타법 준비 오류: " + ex.Message); holding = false; musicReady = true; return true; }
         }
         /// <summary>보류해 둔 시작을 처리한다: "짜는 중" 표시가 화면에 그려지도록 두 프레임 기다린 뒤 짜고, 곡 예약을 이어 한다.</summary>
         private static void HoldTick()
@@ -304,7 +317,7 @@ namespace FingerLab
                 // 시작 타일이나 피치가 그 뒤에 바뀌면 캐시가 안 맞아 예전처럼 시작할 때 짠다. 흔들림을 켠 경우는 캐시를 쓰지 않으므로 미리 짜지 않는다.
                 bool preOk = st == States.Start || st == States.Checkpoint;   // 죽은 화면·클리어 화면에서는 짜지 않는다(서 있는 타일이 시작 타일이 아니고, 방금 친 기록 파일을 덮어쓴다)
                 if (!preOk) { try { var ed0 = scnEditor.instance; preOk = ed0 != null && !ed0.playMode; } catch { } }
-                if (settings.auto && inLevel && !playing && preOk && settings.jitterMs == 0)
+                if (settings.auto && inLevel && !playing && !holding && preOk && settings.jitterMs == 0)
                 {
                     var lm0 = scrLevelMaker.instance; var cd0 = scrConductor.instance;
                     if (lm0 != null && cd0 != null && cd0.song != null && lm0.listFloors != null && lm0.listFloors.Count > 1)
@@ -324,7 +337,7 @@ namespace FingerLab
                     }
                 }
 
-                if (playing && (settings.auto || settings.recordInput))
+                if (playing && !holding && musicReady && (settings.auto || settings.recordInput))
                 {
                     var cd = scrConductor.instance;
                     var lm = scrLevelMaker.instance;
@@ -591,6 +604,9 @@ namespace FingerLab
             Planner.OptTriBeat = settings.triMode != 2; Planner.OptTriBeatKeep = settings.triMode == 0; Planner.OptTriAccent = settings.triMode == 0;
             Planner.OptBeatAutoApply = settings.beatAuto;
             Planner.RepGuard = Math.Max(0, settings.repGuardMs) / 1000.0;
+#if !VIEWONLY
+            Engine.repMinTicks = (long)((Math.Max(0, settings.minRepeatMs) + Math.Max(2, settings.repGuardMs)) * 10000);
+#endif
             Planner.RestUnit = settings.restMode >= 1; Planner.OptDirBeat = settings.restMode >= 1; Planner.OptBeatEng = settings.restMode == 2;
             var sch = Planner.Build(notes, settings, pitch, plan);
             // 100% 기준 노트 스냅샷(피치 스케일링 전에 복사해 백그라운드에서 점검·CSV 생성)

@@ -62,6 +62,11 @@ namespace FingerLab
         private static volatile bool alive;
         private static readonly object gate = new object();
         private static readonly HashSet<ushort> pressed = new HashSet<ushort>();
+        // 같은 키 재입력 간격 보장(윈도우): 계획에서는 재입력 한계 + 보호 지연(82ms 등)만큼 벌려 두지만, 앞 누름이 1~2ms 늦게 나가면 실제 간격이 그만큼 줄어
+        // 채터 차단 모드(KeyboardChatterBlocker, 80ms)가 뒤 누름을 버린다(FINAL BLENDERMAN 4112 E: 계획 82ms → 실제 80ms 로 막혀 96%에서 사망. 사용자 2026-12-08).
+        // 앞 누름을 실제로 보낸 시각을 기억해, 계획 간격(한계 이하로 붙은 자리만)보다 짧아지지 않게 뒤 누름을 그만큼(최대 5ms) 늦춘다.
+        public static long repMinTicks;   // 재입력 한계 + 보호 지연(100ns 단위). 0 = 끔
+        private static readonly long[] lastAct = new long[256], lastTgt = new long[256];
 
         public static void Start()
         {
@@ -85,6 +90,8 @@ namespace FingerLab
             {
                 foreach (var k in pressed) Native.Send(k, true);
                 pressed.Clear();
+                Array.Clear(lastAct, 0, lastAct.Length);
+                Array.Clear(lastTgt, 0, lastTgt.Length);
             }
         }
 
@@ -112,6 +119,12 @@ namespace FingerLab
                     }
                     // ESC 를 누른 순간부터는 보내지 않는다: 게임이 일시정지를 처리하는 프레임까지 기다리면 그 사이 누름이 메뉴에 들어간다(사용자 2026-12-08: esc 로 끊을 때 p 등이 입력됨).
                     if (!ev.up && Native.EscDown()) { Stop(); continue; }
+                    if (!ev.up && !Native.IsMac && repMinTicks > 0 && ev.vk < 256 && lastAct[ev.vk] != 0)
+                    {
+                        long gap = Math.Min(target - lastTgt[ev.vk], repMinTicks);
+                        long wait = lastAct[ev.vk] + gap - Clock.Now;
+                        if (gap > 0 && wait > 0 && wait < 50000) { Thread.SpinWait(20); continue; }
+                    }
                     long dropLimit = Native.IsMac ? -2500000 : -800000;
                     lock (gate)
                     {
@@ -122,7 +135,7 @@ namespace FingerLab
                         }
                         else if (rem > dropLimit)
                         {
-                            if (pressed.Add(ev.vk)) { Native.Send(ev.vk, false, target); sent++; }
+                            if (pressed.Add(ev.vk)) { Native.Send(ev.vk, false, target); sent++; if (ev.vk < 256) { lastAct[ev.vk] = Clock.Now; lastTgt[ev.vk] = target; } }
                         }
                         else dropped++;
                         sch.idx++;
