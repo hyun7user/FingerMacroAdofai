@@ -3890,12 +3890,21 @@ namespace FingerLab
                 {
                     var nt = notes[g + m];
                     nt.mainHand = isMain;
-                    // 끝난 홀드 풀기
+                    // 끝난 홀드 풀기: 홀드→홀드 이어치기(release 가 다음 홀드 시작보다 20ms 뒤)에서는 앞 홀드 키를 미리 풀지 않는다.
                     if (heldOpen.Count > 0)
                     {
-                        ushort free = 0;
-                        foreach (var kv in heldOpen) if (kv.Value.release <= nt.t + 0.05) { free = kv.Key; break; }
-                        if (free != 0) { lastDown[free] = Math.Max(lastDown.TryGetValue(free, out var ldf) ? ldf : -1e9, heldOpen[free].release - minRepeat + HoldRelBlock); heldOpen.Remove(free); }
+                        List<ushort> done = null;
+                        foreach (var kv in heldOpen)
+                        {
+                            bool ended = kv.Value.release <= nt.t || (!nt.hold && kv.Value.release <= nt.t + 0.005);
+                            if (ended) (done ?? (done = new List<ushort>())).Add(kv.Key);
+                        }
+                        if (done != null)
+                            foreach (var free in done)
+                            {
+                                lastDown[free] = Math.Max(lastDown.TryGetValue(free, out var ldf) ? ldf : -1e9, heldOpen[free].release - minRepeat + HoldRelBlock);
+                                heldOpen.Remove(free);
+                            }
                     }
                     int km = k, mm = m; var Hq = HH;
                     if (split) { int h = (k + 1) / 2; if (m < h) km = h; else { km = k - h; mm = m - h; Hq = OH; } }
@@ -4019,8 +4028,10 @@ namespace FingerLab
                 {
                     nt.up = nt.release + Clamp(0.002 * Gauss(rng), -0.004, 0.004);
                     // 홀드 끝이 다음 타격과 동타면 먼저 떼고 나서 누른다(떼는 것이 앞 타일, 누르는 것이 뒤 타일).
+                    // 단, 홀드→홀드 이어치기(release 가 다음 홀드 시작보다 뒤에 있음)는 새 홀드를 누른 뒤에 떼야 하므로 앞당기지 않는다.
                     for (int j = i + 1; j < N && notes[j].t < nt.release + HoldRelBlock; j++)
-                        if (notes[j].t > nt.release - HoldRelBlock) nt.up = Math.Min(nt.up, notes[j].down - 0.0015);
+                        if (notes[j].t > nt.release - HoldRelBlock && !(notes[j].hold && nt.release > notes[j].t + 0.005))
+                            nt.up = Math.Min(nt.up, notes[j].down - 0.0015);
                 }
                 else
                 {

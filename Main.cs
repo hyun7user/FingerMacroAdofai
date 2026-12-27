@@ -582,6 +582,16 @@ namespace FingerLab
                 if (f.auto) continue;                  // 자동 타일
                 double t = f.entryTime / pitch;
                 bool isHold = f.holdLength > -1;
+                // 미드스핀 뒤에 바로 홀드가 붙은 타일(홀드→미드스핀→홀드 연속 포함): 게임의 scrPlayer 처럼 미드스핀을 따라가 홀드 여부를 확인한다.
+                if (!isHold && f.midSpin)
+                {
+                    int mf = i;
+                    while (mf < floors.Count - 1 && floors[mf].midSpin)
+                    {
+                        mf++;
+                        if (floors[mf].holdLength > -1 && Math.Abs(floors[mf].entryTime / pitch - t) < 0.005) { isHold = true; break; }
+                    }
+                }
                 if (prev.holdLength > -1 && last != null && last.hold && double.IsNaN(last.release))
                 {
                     if (!isHold) { last.release = t; continue; }   // 홀드는 떼는 순간이 다음 타격
